@@ -85,6 +85,12 @@ services:
       TRUST_PROXY_CLIENT_IP: "true"
     volumes:
       - ${IAM_OIDC_SIGNING_KEY_FILE:?Mount an externally managed RSA private key}:/run/iam-secrets/oidc-signing-key.pem:ro
+    # Docker's embedded resolver on the Tencent host currently cannot resolve
+    # external SMTP names. Keep the resolver explicit for API egress while
+    # allowing another deployment host to override it in the env file.
+    dns:
+      - ${IAM_DNS_SERVER_1:-183.60.83.19}
+      - ${IAM_DNS_SERVER_2:-183.60.82.98}
     user: "10001:10001"
     read_only: true
     tmpfs:
@@ -102,7 +108,7 @@ services:
       retries: 12
       start_period: 25s
     restart: unless-stopped
-    networks: [iam-app]
+    networks: [iam-app, iam-egress]
 
   bootstrap-admin:
     image: iam-platform-api:${IAM_RELEASE_TAG:?Set IAM_RELEASE_TAG to an immutable build tag}
@@ -164,3 +170,5 @@ networks:
   iam-edge:
   iam-app:
     internal: true
+  # API needs outbound SMTP/provider access; PostgreSQL stays on iam-app only.
+  iam-egress:

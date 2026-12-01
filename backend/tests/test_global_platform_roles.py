@@ -8,7 +8,7 @@
 """
 
 import unittest
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine, select
@@ -209,6 +209,35 @@ class GlobalPlatformRoleTests(unittest.TestCase):
             create_user(body, self.request, actor=operator, db=self.db)
         self.assertEqual(ctx.exception.status_code, 422)
         self.assertIn("平台管理租户为系统保留租户", str(ctx.exception.detail))
+
+    def test_create_user_with_application_and_initial_app_role_binds_member_once(self) -> None:
+        """同时选应用与应用初始角色时，只写一次 app.member 绑定。"""
+        application = self._application(self.tenant_x, "appx")
+        member_role = RoleProvisioning.provision_application_member_role(
+            self.db, self.tenant_x.id, application.id,
+        )
+        app_role = Role(
+            tenant_id=self.tenant_x.id, application_id=application.id,
+            key="app.reader", name="应用读者", status="active", scope="app",
+        )
+        actor = self._user("l1")
+        make_platform_admin_binding(self.db, actor)
+        self.db.add(app_role)
+        self.db.commit()
+        body = AdminUserCreate(
+            tenant_ids=[self.tenant_x.id], application_ids=[application.id],
+            role_id=app_role.id, email=f"newbie-{uuid4().hex[:8]}@example.com",
+            display_name="新人", initial_password="Passw0rd!12345",
+        )
+        result = create_user(body, self.request, actor=actor, db=self.db)
+        membership_id = self.db.scalar(select(TenantMembership.id).where(
+            TenantMembership.user_id == UUID(result["id"]),
+            TenantMembership.tenant_id == self.tenant_x.id,
+        ))
+        bound_ids = self.db.scalars(select(RoleBinding.role_id).where(
+            RoleBinding.membership_id == membership_id,
+        )).all()
+        self.assertCountEqual(bound_ids, [member_role.id, app_role.id])
 
     def test_non_superadmin_bind_role_to_platform_tenant_member_rejected(self) -> None:
         """非超管 bind_role 向平台管理租户成员绑定角色 → 422。"""
