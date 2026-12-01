@@ -479,6 +479,7 @@ def create_user(body: AdminUserCreate, request: Request, actor: User = Depends(c
     user = User(email=email, display_name=body.display_name, password_hash=hash_password(body.initial_password))
     db.add(user); flush_or_conflict(db)
     created_membership_ids: list[UUID] = []
+    pending_role_bindings: set[tuple[UUID, UUID]] = set()
     for tenant in tenants:
         membership = TenantMembership(user_id=user.id, tenant_id=tenant.id)
         db.add(membership); flush_or_conflict(db)
@@ -498,9 +499,15 @@ def create_user(body: AdminUserCreate, request: Request, actor: User = Depends(c
                 Role.status == "active",
             ))
             if member_role is not None:
-                db.add(RoleBinding(membership_id=membership.id, role_id=member_role.id))
+                binding_key = (membership.id, member_role.id)
+                if binding_key not in pending_role_bindings:
+                    db.add(RoleBinding(membership_id=membership.id, role_id=member_role.id))
+                    pending_role_bindings.add(binding_key)
     if role:
-        db.add(RoleBinding(membership_id=created_membership_ids[0], role_id=role.id))
+        binding_key = (created_membership_ids[0], role.id)
+        if binding_key not in pending_role_bindings:
+            db.add(RoleBinding(membership_id=created_membership_ids[0], role_id=role.id))
+            pending_role_bindings.add(binding_key)
         # 与 bind_role 同口径：初始角色为应用角色时自动补该应用的成员（L4）模板角色。
         if RoleProvisioning.is_application_class_role(role) and role.application_id:
             member_role = db.scalar(select(Role).where(
@@ -510,7 +517,10 @@ def create_user(body: AdminUserCreate, request: Request, actor: User = Depends(c
                 Role.status == "active",
             ))
             if member_role is not None:
-                db.add(RoleBinding(membership_id=created_membership_ids[0], role_id=member_role.id))
+                binding_key = (created_membership_ids[0], member_role.id)
+                if binding_key not in pending_role_bindings:
+                    db.add(RoleBinding(membership_id=created_membership_ids[0], role_id=member_role.id))
+                    pending_role_bindings.add(binding_key)
     audit(db, actor, request, "user.create", "user", str(user.id), {
         "tenant_ids": [str(item) for item in tenant_ids],
         "organization_count": len(body.organization_ids),
