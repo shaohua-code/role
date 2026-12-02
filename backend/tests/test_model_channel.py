@@ -37,7 +37,8 @@ class CredentialResolutionTests(unittest.TestCase):
     def test_secret_env_reference_resolves(self) -> None:
         import os
 
-        var = f"IAM_TEST_KEY_{uuid4().hex[:8]}"
+        # 凭据引用白名单：变量名必须是供应商密钥命名（*_API_KEY / *_API_TOKEN），全大写。
+        var = f"TEST_PROVIDER_{uuid4().hex[:8].upper()}_API_KEY"
         os.environ[var] = "sk-test-value"
         try:
             self.assertEqual(resolve_credential(f"secret://env/{var}"), "sk-test-value")
@@ -46,7 +47,7 @@ class CredentialResolutionTests(unittest.TestCase):
 
     def test_missing_env_variable_is_classified(self) -> None:
         with self.assertRaises(ChannelError) as denied:
-            resolve_credential(f"secret://env/IAM_MISSING_{uuid4().hex[:8]}")
+            resolve_credential(f"secret://env/TEST_MISSING_{uuid4().hex[:8].upper()}_API_KEY")
         self.assertEqual(denied.exception.code, "credential_unavailable")
 
     def test_vault_reference_not_integrated_yet(self) -> None:

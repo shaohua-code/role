@@ -23,6 +23,7 @@ from app.schemas.models import (
     ModelCatalogUpdate,
     ModelTenantGrantCreate,
 )
+from app.services.model_channel import is_allowed_credential_env
 from app.services.model_distribution import ModelDistribution
 from app.services.permission_kinds import ROLE_SCOPE_SUPER
 from app.services.rbac_guards import ActorVisibility, PermissionEnforcer
@@ -183,6 +184,10 @@ def create_model(
         raise HTTPException(422, "模型端点必须为 HTTPS 或本地开发地址")
     if body.credential_ref and not body.credential_ref.startswith(("vault://", "secret://")):
         raise HTTPException(422, "凭证只接受 vault:// 或 secret:// 外部密钥引用")
+    # 凭据引用白名单：写入时就拒绝平台自身变量，避免经模型端点把 JWT_SECRET 等作为令牌外发。
+    if body.credential_ref and body.credential_ref.startswith("secret://env/") and not is_allowed_credential_env(
+            body.credential_ref.removeprefix("secret://env/")):
+        raise HTTPException(422, "凭据引用只支持以 _API_KEY / _API_TOKEN 结尾的供应商密钥环境变量名")
 
     row = ModelCatalog(**body.model_dump(), tenant_id=platform_tenant.id)
     db.add(row)
@@ -220,6 +225,9 @@ def update_model(
     credential_ref = changes.get("credential_ref")
     if credential_ref and not credential_ref.startswith(("vault://", "secret://")):
         raise HTTPException(422, "凭证只接受 vault:// 或 secret:// 外部密钥引用")
+    if credential_ref and credential_ref.startswith("secret://env/") and not is_allowed_credential_env(
+            credential_ref.removeprefix("secret://env/")):
+        raise HTTPException(422, "凭据引用只支持以 _API_KEY / _API_TOKEN 结尾的供应商密钥环境变量名")
 
     for field, value in changes.items():
         setattr(row, field, value)

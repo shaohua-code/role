@@ -236,7 +236,7 @@ def list_role_holders(role_id: UUID, actor: User = Depends(current_user),
     EffectiveRoleResolver.list_effective_roles 一致：组停用即不生效，因此只统计 active 组）。
     """
     PermissionEnforcer.ensure_codes(actor, db, "menu.roles", detail="缺少管理权限：menu.roles")
-    role = db.get(Role, role_id)
+    role = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     if not role:
         raise HTTPException(404, "角色不存在")
     # 非超管限数据边界内；范围只能向下。
@@ -434,7 +434,7 @@ def update_role(role_id: UUID, body: RoleUpdate, request: Request,
                 actor: User = Depends(current_user), db: Session = Depends(get_db_session)) -> dict:
     """编辑角色名称/说明；自定义角色可调授权范围（只能向下），模板角色范围固定。"""
     PermissionEnforcer.ensure_codes(actor, db, "button.roles.manage", detail="缺少管理权限：button.roles.manage")
-    role = db.get(Role, role_id)
+    role = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     if not role:
         raise HTTPException(404, "角色不存在")
     ActorVisibility.assert_actor_can_manage_role(actor, db, role)
@@ -466,7 +466,7 @@ def set_role_status(role_id: UUID, status: str, request: Request, actor: User = 
     """启停角色；停用即时收敛持有者凭证，平台超管角色受种子保护禁止停用。"""
     PermissionEnforcer.ensure_codes(actor, db, "button.roles.manage", detail="缺少管理权限：button.roles.manage")
     if status not in {"active", "disabled"}: raise HTTPException(422, "状态仅支持 active 或 disabled")
-    role = db.get(Role, role_id)
+    role = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     if not role: raise HTTPException(404, "角色不存在")
     ActorVisibility.assert_actor_can_manage_role(actor, db, role)
     # 种子保护：禁止停用 L1 平台超管角色，避免锁死平台管理面。
@@ -487,7 +487,7 @@ def delete_role(role_id: UUID, request: Request, actor: User = Depends(current_u
     平台超管角色（platform.admin）为种子保护角色，永久禁止删除。
     """
     PermissionEnforcer.ensure_codes(actor, db, "button.roles.manage", detail="缺少管理权限：button.roles.manage")
-    role = db.get(Role, role_id)
+    role = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     if not role:
         raise HTTPException(404, "角色不存在")
     ActorVisibility.assert_actor_can_manage_role(actor, db, role)
@@ -508,6 +508,10 @@ def delete_role(role_id: UUID, request: Request, actor: User = Depends(current_u
     commit_or_conflict(db)
 
 
+# 任命 / 解绑天花板统一收敛在 PermissionEnforcer.ensure_role_appointment_ceiling /
+# ensure_role_removal_ceiling：绑定、替换、建人、用户组挂角色共用同一口径，避免多处漂移。
+
+
 @router.put("/role-bindings", status_code=204)
 def bind_role(body: RoleBindingCreate, request: Request, actor: User = Depends(current_user), db: Session = Depends(get_db_session)) -> None:
     """绑定前校验成员有效性与角色归属，阻断跨租户拼接 ID 的越权请求。
@@ -521,29 +525,23 @@ def bind_role(body: RoleBindingCreate, request: Request, actor: User = Depends(c
     app.admin 任命需要租户级及以上（应用级不能向上）；自定义角色按范围秩判定。
     """
     PermissionEnforcer.ensure_codes(actor, db, "button.roles.manage", detail="缺少管理权限：button.roles.manage")
-    ActorVisibility.ensure_tenant_in_actor_scope(actor, db, body.tenant_id)
     platform_actor = is_platform_admin_user(actor, db)
     if not platform_actor:
         # 平台租户隔离：平台管理租户为系统保留租户，仅超管可为其成员增删绑定。
         target_tenant = db.get(Tenant, body.tenant_id)
         if target_tenant and target_tenant.slug == PLATFORM_TENANT_SLUG:
             raise HTTPException(422, "平台管理租户为系统保留租户，不支持业务成员角色绑定")
+    # 跨租户收口：节点按目标租户内计算，租户 A 的管理员在 B 只是普通成员时对 B 不持该节点。
+    PermissionEnforcer.ensure_codes(actor, db, "button.roles.manage", tenant_id=body.tenant_id,
+                                    detail="无权在该租户内管理角色绑定")
     membership = db.scalar(select(TenantMembership).where(TenantMembership.user_id == body.user_id,
                                                            TenantMembership.tenant_id == body.tenant_id,
                                                            TenantMembership.status == "active"))
     role = db.get(Role, body.role_id)
     if not membership or not role or role.status != "active":
         raise HTTPException(422, "用户成员关系和角色必须有效")
-    if role.key == L1_ROLE_KEY and not platform_actor:
-        raise HTTPException(403, "不能任命平台超级管理员")
-    if role.key == L3_ROLE_KEY and not platform_actor:
-        raise HTTPException(403, "不能任命租户管理员")
-    if role.key == L2_ROLE_KEY and role.application_id and not platform_actor:
-        # 任命应用管理员是租户级能力（应用级不能向上）。
-        PermissionEnforcer.ensure_scope(actor, db, ROLE_SCOPE_TENANT, detail="任命应用管理员需要租户级及以上范围")
-    elif role.key not in TEMPLATE_ROLE_KEYS:
-        # 自定义角色：操作者范围秩必须 ≥ 角色范围（只能向下）。
-        PermissionEnforcer.ensure_scope(actor, db, ActorVisibility.effective_role_scope(role), detail="不能绑定高于自己授权范围的角色")
+    # 任命天花板：模板管理员仅上级范围可任命，自定义角色按租户内范围秩判定（只能向下）。
+    PermissionEnforcer.ensure_role_appointment_ceiling(actor, db, body.tenant_id, role)
     if role.application_id:
         # 应用角色按其所属应用生效（可跨租户任命）；非超管仅可绑定数据边界内应用的角色。
         role_app = db.get(Application, role.application_id)
@@ -587,17 +585,21 @@ def unbind_role(body: RoleBindingCreate, request: Request, actor: User = Depends
     应用类角色按其所属应用生效（跨租户任命对称放开），解绑同样不限角色租户。
     """
     PermissionEnforcer.ensure_codes(actor, db, "button.roles.manage", detail="缺少管理权限：button.roles.manage")
-    ActorVisibility.ensure_tenant_in_actor_scope(actor, db, body.tenant_id)
     if not is_platform_admin_user(actor, db):
         # 平台租户隔离：平台管理租户为系统保留租户，仅超管可为其成员增删绑定。
         target_tenant = db.get(Tenant, body.tenant_id)
         if target_tenant and target_tenant.slug == PLATFORM_TENANT_SLUG:
             raise HTTPException(422, "平台管理租户为系统保留租户，不支持业务成员角色绑定")
+    # 跨租户收口：解绑同样按目标租户内判码。
+    PermissionEnforcer.ensure_codes(actor, db, "button.roles.manage", tenant_id=body.tenant_id,
+                                    detail="无权在该租户内管理角色绑定")
     membership = db.scalar(select(TenantMembership).where(TenantMembership.user_id == body.user_id,
                                                            TenantMembership.tenant_id == body.tenant_id))
     role = db.get(Role, body.role_id)
     if not membership or not role:
         raise HTTPException(422, "用户成员关系和角色必须有效")
+    # 解绑天花板：与任命对称，应用管理员不能解绑上级角色。
+    PermissionEnforcer.ensure_role_removal_ceiling(actor, db, body.tenant_id, role)
     result = db.execute(delete(RoleBinding).where(
         RoleBinding.membership_id == membership.id, RoleBinding.role_id == role.id,
     ))
@@ -671,13 +673,15 @@ def replace_user_role_bindings(
     任命天花板与 bind_role 一致：模板管理员仅上级范围可任命，自定义角色按范围秩判定。
     """
     PermissionEnforcer.ensure_codes(actor, db, "button.roles.manage", detail="缺少管理权限：button.roles.manage")
-    ActorVisibility.ensure_tenant_in_actor_scope(actor, db, body.tenant_id)
     platform_actor = is_platform_admin_user(actor, db)
     if not platform_actor:
         # 平台租户隔离：平台管理租户为系统保留租户，仅超管可为其成员增删绑定。
         target_tenant = db.get(Tenant, body.tenant_id)
         if target_tenant and target_tenant.slug == PLATFORM_TENANT_SLUG:
             raise HTTPException(422, "平台管理租户为系统保留租户，不支持业务成员角色绑定")
+    # 跨租户收口：替换绑定同样按目标租户内判码。
+    PermissionEnforcer.ensure_codes(actor, db, "button.roles.manage", tenant_id=body.tenant_id,
+                                    detail="无权在该租户内管理角色绑定")
     membership = db.scalar(select(TenantMembership).where(
         TenantMembership.user_id == user_id,
         TenantMembership.tenant_id == body.tenant_id,
@@ -696,15 +700,8 @@ def replace_user_role_bindings(
         if len(roles) != len(body.role_ids):
             raise HTTPException(422, "角色列表必须全部为有效启用角色")
         for role in roles:
-            if role.key == L1_ROLE_KEY and not platform_actor:
-                raise HTTPException(403, "不能任命平台超级管理员")
-            if role.key == L3_ROLE_KEY and not platform_actor:
-                raise HTTPException(403, "不能任命租户管理员")
-            if role.key == L2_ROLE_KEY and role.application_id and not platform_actor:
-                # 任命应用管理员是租户级能力（应用级不能向上）。
-                PermissionEnforcer.ensure_scope(actor, db, ROLE_SCOPE_TENANT, detail="任命应用管理员需要租户级及以上范围")
-            elif role.key not in TEMPLATE_ROLE_KEYS:
-                PermissionEnforcer.ensure_scope(actor, db, ActorVisibility.effective_role_scope(role), detail="不能绑定高于自己授权范围的角色")
+            # 任命天花板：与单条绑定同口径，范围按目标租户内计算。
+            PermissionEnforcer.ensure_role_appointment_ceiling(actor, db, body.tenant_id, role)
             if role.application_id:
                 # 应用角色按其所属应用生效（可跨租户任命）；非超管仅可绑定数据边界内应用的角色。
                 role_app = db.get(Application, role.application_id)
@@ -730,6 +727,13 @@ def replace_user_role_bindings(
                 extra.append(member_role)
                 bound_ids.add(member_role.id)
         roles = roles + extra
+    # 被移除的旧绑定与解绑同口径：应用管理员不能借替换清空或摘掉上级角色（含 role_ids=[] 清空）。
+    kept_role_ids = {role.id for role in roles}
+    previous_role_ids = set(db.scalars(select(RoleBinding.role_id).where(
+        RoleBinding.membership_id == membership.id)).all())
+    for removed_role in (db.scalars(select(Role).where(
+            Role.id.in_(previous_role_ids - kept_role_ids))).all() if previous_role_ids - kept_role_ids else []):
+        PermissionEnforcer.ensure_role_removal_ceiling(actor, db, body.tenant_id, removed_role)
     db.execute(delete(RoleBinding).where(RoleBinding.membership_id == membership.id))
     db.add_all([RoleBinding(membership_id=membership.id, role_id=role.id) for role in roles])
     AuthVersionService.bump_membership_versions(db, [membership.id])
@@ -996,7 +1000,7 @@ def list_role_permissions(role_id: UUID, actor: User = Depends(current_user),
                           db: Session = Depends(get_db_session)) -> list[dict]:
     """返回角色的通用与资源实例级授权，供管理员准确编辑通用授权集合。"""
     PermissionEnforcer.ensure_codes(actor, db, "menu.roles", detail="缺少管理权限：menu.roles")
-    role = db.get(Role, role_id)
+    role = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     if not role:
         raise HTTPException(404, "角色不存在")
     # 非超管限数据边界内；范围只能向下。
@@ -1128,7 +1132,7 @@ def replace_role_permissions(role_id: UUID, body: RolePermissionsUpdate, request
                               actor: User = Depends(current_user), db: Session = Depends(get_db_session)) -> dict:
     """事务性替换角色通用权限；资源实例级授权不受本表单影响。"""
     PermissionEnforcer.ensure_codes(actor, db, "button.roles.manage", detail="缺少管理权限：button.roles.manage")
-    role = db.get(Role, role_id)
+    role = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     if not role:
         raise HTTPException(404, "角色不存在")
     ActorVisibility.assert_actor_can_see_role(actor, db, role)
@@ -1179,8 +1183,14 @@ def grant_permission(role_id: UUID, permission_id: UUID, request: Request,
     if not role or not permission: raise HTTPException(404, "角色或权限不存在")
     ActorVisibility.assert_actor_can_manage_role(actor, db, role)
     if permission.status != "active": raise HTTPException(409, "停用权限不能新增角色授权")
-    if RoleProvisioning.is_platform_class_role(role):
-        _assert_role_permission_scope(role, [permission_id], db)
+    # 与批量替换同口径：平台角色校验节点种类与范围下限，应用角色禁止挂平台权限、
+    # 业务码限本应用命名空间——否则应用管理员可借单条接口给本应用角色挂管理节点提权。
+    _assert_role_permission_scope(role, [permission_id], db)
+    if not RoleProvisioning.is_application_class_role(role):
+        _assert_actor_grantable_permissions(
+            actor, role, [permission_id], db,
+            grantable=_actor_grantable_codes_or_full(actor, db),
+        )
     exists = db.scalar(select(RolePermission.id).where(RolePermission.role_id == role_id, RolePermission.permission_id == permission_id, RolePermission.resource_id == resource_id))
     if exists: return
     db.add(RolePermission(role_id=role_id, permission_id=permission_id, resource_id=resource_id))

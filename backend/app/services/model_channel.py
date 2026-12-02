@@ -11,6 +11,7 @@
 
 import json
 import os
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
@@ -43,11 +44,28 @@ class StreamChunk:
     raw: dict = field(default_factory=dict)
 
 
+# 凭据引用可读取的环境变量白名单：只接受供应商密钥命名（*_API_KEY / *_API_TOKEN）。
+# 没有白名单时，凭据引用可指向 JWT_SECRET、数据库连接串等任意变量并随请求外发。
+_CREDENTIAL_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*(?:_API_KEY|_API_TOKEN)$")
+# 平台自身以 _API_KEY 结尾的共享密钥，显式排除。
+_CREDENTIAL_ENV_DENYLIST = frozenset({"MODEL_USAGE_API_KEY"})
+
+
+def is_allowed_credential_env(var_name: str) -> bool:
+    """判断环境变量名是否可作为模型凭据引用（供应商密钥命名且不在平台密钥排除名单内）。"""
+    return bool(_CREDENTIAL_ENV_NAME_RE.match(var_name)) and var_name not in _CREDENTIAL_ENV_DENYLIST
+
+
 def resolve_credential(credential_ref: str | None) -> str:
     """解析受控凭据引用；仅支持 secret://env/<变量名>（环境变量由部署平台注入）。"""
     if not credential_ref:
         raise ChannelError("credential_unavailable", "模型未配置凭证引用，请先在模型目录配置凭证")
     if credential_ref.startswith("secret://env/"):
+        var_name = credential_ref.removeprefix("secret://env/")
+        if not is_allowed_credential_env(var_name):
+            raise ChannelError(
+                "credential_unavailable",
+                "凭据引用只支持以 _API_KEY / _API_TOKEN 结尾的供应商密钥环境变量名")
         var_name = credential_ref.removeprefix("secret://env/")
         value = os.environ.get(var_name, "")
         if not value:

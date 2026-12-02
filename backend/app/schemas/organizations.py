@@ -50,6 +50,14 @@ class MembershipStatusUpdate(BaseModel):
     status: Literal["active", "disabled", "departed"]
 
 
+class MembershipJoinUpdate(BaseModel):
+    """管理员直加租户：把全局用户批量加入所选活动租户；disabled / departed 关系直接恢复为在职。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_ids: list[UUID] = Field(min_length=1, max_length=50)
+
+
 class RoleDataScopeItem(BaseModel):
     """单条数据范围策略：仅 selected_organizations 类型允许携带 organization_ids。"""
 

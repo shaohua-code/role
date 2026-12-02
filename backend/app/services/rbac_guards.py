@@ -84,6 +84,29 @@ class PermissionEnforcer:
         return False
 
     @staticmethod
+    def list_actor_code_tenant_ids(user: User, db: Session, code: str) -> set[UUID] | None:
+        """操作者「在哪些租户内」持有指定管理面节点；None 表示超管（全域）。
+
+        管理面节点的效力以授予它的角色所绑定的成员身份为界：租户 A 的管理员在租户 B
+        只是普通成员时，对 B 不持有任何来自 A 的节点。用户目录、建人、停用等落到具体
+        租户的读写一律以本方法返回的集合为数据边界。
+        """
+        if EffectiveRoleResolver.user_is_platform_admin(user, db):
+            return None
+        tenant_ids: set[UUID] = set()
+        memberships = db.scalars(select(TenantMembership).where(
+            TenantMembership.user_id == user.id,
+            TenantMembership.status == "active",
+        )).all()
+        for membership in memberships:
+            # 逐个成员身份判码：命中即记入该成员身份所在租户（含应用角色管理码的租户内加宽）。
+            if PermissionEnforcer._membership_has_management_code(
+                db, membership, code, application_id=None, resource_id=None,
+            ):
+                tenant_ids.add(membership.tenant_id)
+        return tenant_ids
+
+    @staticmethod
     def _membership_has_management_code(
         db: Session,
         membership: TenantMembership,
@@ -234,6 +257,96 @@ class PermissionEnforcer:
         """范围秩比较的布尔版（前端可见性/文案分支用）。"""
         return ROLE_SCOPE_RANK.get(ActorVisibility.operator_scope(user, db), 0) >= ROLE_SCOPE_RANK.get(needed, 0)
 
+    @staticmethod
+    def scope_at_least_in_tenant(user: User, db: Session, tenant_id: UUID, needed: str) -> bool:
+        """范围秩比较的租户内版本：只看绑定在目标租户成员身份上的有效角色。
+
+        跨租户收口：操作者在租户 A 持租户级角色、在租户 B 只是普通成员时，
+        对 B 的请求不能凭 A 的范围秩放行（产品需求 §3.2：数据边界按租户隔离）。
+        """
+        scope = ActorVisibility.operator_scope_in_tenant(user, db, tenant_id)
+        return ROLE_SCOPE_RANK.get(scope, 0) >= ROLE_SCOPE_RANK.get(needed, 0)
+
+    @staticmethod
+    def ensure_scope_in_tenant(user: User, db: Session, tenant_id: UUID, needed: str, *,
+                               detail: str | None = None) -> None:
+        """租户内范围下限门禁：非超管在目标租户的有效角色范围秩不低于 needed，否则 403。"""
+        from app.core.security import is_platform_admin_user
+
+        if is_platform_admin_user(user, db):
+            return
+        if PermissionEnforcer.scope_at_least_in_tenant(user, db, tenant_id, needed):
+            return
+        raise HTTPException(
+            status_code=403,
+            detail=detail or f"在当前租户的授权范围不足：需要 {needed} 级及以上",
+        )
+
+    @staticmethod
+    def ensure_role_appointment_ceiling(
+        user: User, db: Session, tenant_id: UUID, role: Role, *, detail: str | None = None,
+    ) -> None:
+        """任命天花板（只能向下），范围一律按目标租户内计算；绑定、替换、建人、用户组挂角色共用。
+
+        platform.admin / tenant.admin 仅超管可任命；app.admin 任命需要租户级及以上
+        （应用级不能向上）；自定义角色要求操作者在该租户内的范围秩不低于角色范围。
+        """
+        from app.core.security import is_platform_admin_user
+        from app.services.permission_kinds import ROLE_SCOPE_TENANT
+        from app.services.role_provisioning import (
+            L1_ROLE_KEY,
+            L2_ROLE_KEY,
+            L3_ROLE_KEY,
+            TEMPLATE_ROLE_KEYS,
+        )
+
+        if is_platform_admin_user(user, db):
+            return
+        if role.key == L1_ROLE_KEY:
+            raise HTTPException(403, detail or "不能任命平台超级管理员")
+        if role.key == L3_ROLE_KEY:
+            raise HTTPException(403, detail or "不能任命租户管理员")
+        if role.key == L2_ROLE_KEY and role.application_id:
+            PermissionEnforcer.ensure_scope_in_tenant(
+                user, db, tenant_id, ROLE_SCOPE_TENANT,
+                detail=detail or "任命应用管理员需要租户级及以上范围")
+        elif role.key not in TEMPLATE_ROLE_KEYS:
+            PermissionEnforcer.ensure_scope_in_tenant(
+                user, db, tenant_id, ActorVisibility.effective_role_scope(role),
+                detail=detail or "不能绑定高于自己授权范围的角色")
+
+    @staticmethod
+    def ensure_role_removal_ceiling(
+        user: User, db: Session, tenant_id: UUID, role: Role, *, detail: str | None = None,
+    ) -> None:
+        """解绑/移除角色的天花板，与任命对称（只能向下）。
+
+        没有这道闸门时，持 button.roles.manage 的应用管理员可以解绑或清空同租户
+        任意成员（含租户管理员）的角色。platform.admin / tenant.admin 模板仅超管可解绑；
+        app.admin 模板的撤职需要租户级及以上；自定义角色按操作者在目标租户内的范围秩判定。
+        """
+        from app.core.security import is_platform_admin_user
+        from app.services.permission_kinds import ROLE_SCOPE_TENANT
+        from app.services.role_provisioning import (
+            L1_ROLE_KEY,
+            L2_ROLE_KEY,
+            L3_ROLE_KEY,
+            TEMPLATE_ROLE_KEYS,
+        )
+
+        if is_platform_admin_user(user, db):
+            return
+        if role.key in (L1_ROLE_KEY, L3_ROLE_KEY):
+            raise HTTPException(403, detail or "不能解绑平台超级管理员或租户管理员角色")
+        if role.key == L2_ROLE_KEY and role.application_id:
+            PermissionEnforcer.ensure_scope_in_tenant(
+                user, db, tenant_id, ROLE_SCOPE_TENANT,
+                detail=detail or "撤职应用管理员需要租户级及以上范围")
+        elif role.key not in TEMPLATE_ROLE_KEYS:
+            PermissionEnforcer.ensure_scope_in_tenant(
+                user, db, tenant_id, ActorVisibility.effective_role_scope(role),
+                detail=detail or "不能解绑高于自己授权范围的角色")
+
 
 class ActorVisibility:
     """操作者可见性：授权范围推导、数据边界（租户/应用集合）与角色可见可管判定。"""
@@ -270,6 +383,36 @@ class ActorVisibility:
             for role in roles:
                 if ROLE_SCOPE_RANK.get(ActorVisibility.effective_role_scope(role), 0) > ROLE_SCOPE_RANK[best]:
                     best = ActorVisibility.effective_role_scope(role)
+        return best
+
+    @staticmethod
+    def operator_scope_in_tenant(user: User, db: Session, tenant_id: UUID) -> str:
+        """操作者在指定租户内的授权范围：只统计绑定在该租户成员身份上的有效角色，取最高秩。
+
+        与 operator_scope（跨全部成员身份）的区别：任命、解绑、建人等落到具体租户的
+        操作必须用本方法，否则租户 A 的管理员能凭 A 的范围操作租户 B。
+        """
+        from app.core.security import is_platform_admin_user
+
+        # 超管角色绑定在平台租户成员身份上，对任意目标租户都显式代管放行。
+        if is_platform_admin_user(user, db):
+            return ROLE_SCOPE_SUPER
+        membership = db.scalar(select(TenantMembership).where(
+            TenantMembership.user_id == user.id,
+            TenantMembership.tenant_id == tenant_id,
+            TenantMembership.status == "active",
+        ))
+        best = ROLE_SCOPE_MEMBER
+        if not membership:
+            return best
+        roles = db.scalars(select(Role).where(
+            Role.id.in_(EffectiveRoleResolver.authorized_role_ids_statement(membership.id, membership.tenant_id)),
+            Role.status == "active",
+            or_(Role.application_id.is_(None), Role.tenant_id == membership.tenant_id),
+        )).all()
+        for role in roles:
+            if ROLE_SCOPE_RANK.get(ActorVisibility.effective_role_scope(role), 0) > ROLE_SCOPE_RANK[best]:
+                best = ActorVisibility.effective_role_scope(role)
         return best
 
     @staticmethod

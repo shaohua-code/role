@@ -26,6 +26,7 @@ from app.services.permission_namespace import (
     resolve_permission_namespace,
 )
 from app.services.admin_authorization import AdminAccessGuard
+from app.services.backchannel_logout import BackchannelLogoutService
 from app.services.public_registration import RegistrationFlow
 from app.services.role_provisioning import (
     L1_ROLE_KEY,
@@ -245,6 +246,11 @@ def update_application(application_id: UUID, body: ApplicationUpdate, request: R
             cleaned_uri = cleaned_uri.strip()
             if not valid_redirect_uri(cleaned_uri):
                 raise HTTPException(422, "Back-Channel Logout 地址必须是 HTTPS（开发环境限 localhost）")
+            # 防 SSRF：地址由应用管理员配置，解析到内网 / 环回 / 保留网段的目标一律拒绝（开发环境除外）。
+            try:
+                BackchannelLogoutService.assert_safe_target(cleaned_uri)
+            except ValueError as error:
+                raise HTTPException(422, f"Back-Channel Logout 地址不可用（{error}）：必须指向公网可解析的主机") from error
         changes["backchannel_logout_uri"] = cleaned_uri or None
         body = body.model_copy(update={"backchannel_logout_uri": changes["backchannel_logout_uri"]})
     registration_policy = changes.get("registration_policy", row.registration_policy)
@@ -307,7 +313,8 @@ def set_application_trusted(application_id: UUID, trusted: bool, request: Reques
     """只由持平台管理码的管理员显式设置信任；撤销信任时同时撤销可静默续期的 OAuth 刷新会话。"""
     # 信任标记属平台级策略：按码判权（L1 覆盖全部管理码），废除路由级 platform_admin 依赖
     PermissionEnforcer.ensure_roles(actor, db, [L1_ROLE_KEY], detail="缺少管理角色（原 app.manage）")
-    row = db.get(Application, application_id)
+    # 行锁串行化并发切换：避免信任标记与撤销会话的级联在不同事务中交错。
+    row = db.scalar(select(Application).where(Application.id == application_id).with_for_update())
     if not row:
         raise HTTPException(404, "应用不存在")
     if row.trusted == trusted:
