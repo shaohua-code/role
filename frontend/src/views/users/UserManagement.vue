@@ -306,8 +306,12 @@ const createRoleOptions = computed<SelectOption[]>(() => roles.value
 
 /** 并行拉取所选租户的组织目录，按租户分组为下拉选项。 */
 async function loadCreateOrganizations(): Promise<void> {
+  // 请求序号：租户多选变化会连续触发本函数，仅最后一次请求允许落地，避免慢的旧响应覆盖新结果。
+  const sequence = ++organizationRequestSequence
   if (!createForm.tenant_ids.length) {
+    // 未选租户：清空选项并复位加载态（进行中的旧请求已被上面的序号作废）。
     createOrganizationOptions.value = []
+    createOrganizationsLoading.value = false
     return
   }
   createOrganizationsLoading.value = true
@@ -324,12 +328,15 @@ async function loadCreateOrganizations(): Promise<void> {
           .map(organization => ({ value: String(organization.id), label: `${organization.name} (${organization.key})` })),
       }
     }))
+    if (sequence !== organizationRequestSequence) return
     createOrganizationOptions.value = groups.filter(group => group.options.length)
   } catch (error) {
+    // 被后续请求取代的失败响应直接丢弃：不清空列表也不弹错，避免误报。
+    if (sequence !== organizationRequestSequence) return
     createOrganizationOptions.value = []
     message.error(error instanceof Error ? error.message : '读取组织目录失败')
   } finally {
-    createOrganizationsLoading.value = false
+    if (sequence === organizationRequestSequence) createOrganizationsLoading.value = false
   }
 }
 

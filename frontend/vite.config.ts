@@ -30,11 +30,11 @@ export default defineConfig(({ mode }) => {
     build: {
       rollupOptions: {
         output: {
-          // 把 ant-design-vue 与 Vue 运行时拆出主入口，缩短首屏 JS 解析时间。
+          // Vue 运行时被入口与所有异步页面共用，单独成 chunk 便于长期缓存。
+          // ant-design-vue 不再手工合并为单个 chunk：手工分组会把仅异步页面用到的表格、日期选择等
+          // 一并拉进首屏 modulepreload，改为交给打包器按「静态可达 / 动态可达」自动拆分，
+          // 登录页与壳层真正用到的组件仍随入口加载，管理台组件跟随各页面的动态 import 进入异步 chunk。
           manualChunks(id) {
-            if (id.includes('node_modules/ant-design-vue') || id.includes('node_modules/@ant-design')) {
-              return 'ant-design-vue'
-            }
             if (id.includes('node_modules/vue') || id.includes('node_modules/@vue')) {
               return 'vue-vendor'
             }

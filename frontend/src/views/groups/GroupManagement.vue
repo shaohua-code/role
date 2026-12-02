@@ -83,15 +83,24 @@ function tenantName(id: string): string {
   return tenants.value.find(tenant => tenant.id === id)?.name || '未知租户'
 }
 
+// 用户组列表请求序号：切换租户筛选时只允许最后一次请求落地，避免慢的旧响应覆盖新结果。
+let groupRequestSequence = 0
+
 async function loadGroups(): Promise<void> {
+  const sequence = ++groupRequestSequence
   loading.value = true
   try {
     const query = tenantId.value ? `?tenant_id=${encodeURIComponent(tenantId.value)}` : ''
-    groups.value = await api<Group[]>(`${props.apiPrefix}/groups${query}`)
+    const result = await api<Group[]>(`${props.apiPrefix}/groups${query}`)
+    if (sequence === groupRequestSequence) groups.value = result
   } catch (error) {
+    // 被后续请求取代的失败响应直接丢弃：不清空列表也不弹错，避免误报。
+    if (sequence !== groupRequestSequence) return
     groups.value = []
     message.error(error instanceof Error ? error.message : '读取用户组失败')
-  } finally { loading.value = false }
+  } finally {
+    if (sequence === groupRequestSequence) loading.value = false
+  }
 }
 
 function createGroup(): void {
