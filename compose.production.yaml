@@ -1,5 +1,17 @@
 name: iam-platform-production
 
+# 统一日志轮转：json-file 默认无限增长，会挤占与其它项目共用的系统盘；单容器最多 10m × 3 个文件。
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# 资源限制依据：腾讯云主机共 4 核 / 约 3.6 GiB，且与另一个项目共用整台机器和宿主 Nginx。
+# 取保守上限，防止单容器内存泄漏或进程泄漏（OOM / fork 炸弹）拖垮同机服务：
+# 稳态 postgres 768M + api 768M + console 128M ≈ 1.6 GiB；migrate / bootstrap-admin 是一次性任务
+# （各 512M），caddy 在 host-nginx 模式下不启动（128M），为另一项目与系统预留约 2 GiB。
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -14,6 +26,10 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    logging: *default-logging
+    mem_limit: 768m
+    cpus: 1.0
+    pids_limit: 256
     restart: unless-stopped
     networks: [iam-app]
 
@@ -46,6 +62,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # 与 api 同为 10001 运行：alembic 只读 /app 与迁移脚本，不写文件系统。
+    user: "10001:10001"
+    logging: *default-logging
+    mem_limit: 512m
+    cpus: 1.0
     restart: "no"
     networks: [iam-app]
 
@@ -85,6 +106,9 @@ services:
       TRUST_PROXY_CLIENT_IP: "true"
     volumes:
       - ${IAM_OIDC_SIGNING_KEY_FILE:?Mount an externally managed RSA private key}:/run/iam-secrets/oidc-signing-key.pem:ro
+      # 主题素材上传目录（theme_upload_dir 默认值）：根文件系统只读，必须挂可写卷。
+      # 空命名卷按镜像内该路径的属主初始化；镜像须预建该目录并归属 10001:10001，否则卷为 root 所有、上传 500。
+      - iam-production-theme-uploads:/app/data/theme-uploads
     # Docker's embedded resolver on the Tencent host currently cannot resolve
     # external SMTP names. Keep the resolver explicit for API egress while
     # allowing another deployment host to override it in the env file.
@@ -107,6 +131,10 @@ services:
       timeout: 5s
       retries: 12
       start_period: 25s
+    logging: *default-logging
+    mem_limit: 768m
+    cpus: 1.5
+    pids_limit: 256
     restart: unless-stopped
     networks: [iam-app, iam-egress]
 
@@ -114,6 +142,8 @@ services:
     image: iam-platform-api:${IAM_RELEASE_TAG:?Set IAM_RELEASE_TAG to an immutable build tag}
     profiles: [bootstrap]
     entrypoint: ["python", "manage.py", "bootstrap-admin"]
+    # 与 api 同为 10001 运行：引导只写数据库，不写文件系统。
+    user: "10001:10001"
     environment:
       <<: *api-environment
       BOOTSTRAP_ADMIN_PASSWORD: ${IAM_BOOTSTRAP_ADMIN_PASSWORD:-}
@@ -121,6 +151,9 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+    logging: *default-logging
+    mem_limit: 512m
+    cpus: 0.5
     restart: "no"
     networks: [iam-app]
 
@@ -139,6 +172,10 @@ services:
       timeout: 5s
       retries: 12
       start_period: 10s
+    logging: *default-logging
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
     restart: unless-stopped
     networks: [iam-edge, iam-app]
 
@@ -158,11 +195,16 @@ services:
     depends_on:
       console:
         condition: service_healthy
+    logging: *default-logging
+    mem_limit: 128m
+    cpus: 0.25
     restart: unless-stopped
     networks: [iam-edge]
 
 volumes:
   iam-production-postgres:
+  # G18 主题素材（登录页 Logo / 背景等品牌位图）；属业务数据，需与 PostgreSQL 卷一起纳入备份范围。
+  iam-production-theme-uploads:
   iam-production-caddy-data:
   iam-production-caddy-config:
 

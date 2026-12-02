@@ -37,9 +37,78 @@ jobs:
           path: dist-release/
           retention-days: 3
 
+  # 发布门禁：后端单元测试与前端 lint / 类型检查全部通过后，deploy 才会执行。
+  # 缓存步骤失败只告警（continue-on-error），不阻断验证本身。
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        if: matrix.component == 'backend'
+        with:
+          python-version: '3.12'
+      - name: Cache pip downloads
+        if: matrix.component == 'backend'
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-py3.12-${{ hashFiles('backend/requirements.txt') }}
+      - name: Run backend unit tests
+        if: matrix.component == 'backend'
+        working-directory: backend
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          # 主题素材上传用例会真实写文件；镜像默认目录 /app/data 在 runner 上不可写，指到临时目录。
+          # 需要 PostgreSQL 的用例在未配置 DATABASE_URL 时自动 skip，属预期。
+          THEME_UPLOAD_DIR: ${{ runner.temp }}/iam-theme-uploads
+        run: |
+          pip install --disable-pip-version-check -r requirements.txt
+          python -m unittest discover -s tests
+      - uses: pnpm/action-setup@v4
+        if: matrix.component == 'frontend'
+        with:
+          # 版本取自 frontend/package.json 的 packageManager 字段，避免与仓库约定漂移。
+          package_json_file: frontend/package.json
+          run_install: false
+      - uses: actions/setup-node@v4
+        if: matrix.component == 'frontend'
+        with:
+          node-version: 22
+      - name: Resolve pnpm store path
+        id: pnpm-store
+        if: matrix.component == 'frontend'
+        shell: bash
+        working-directory: frontend
+        run: echo "STORE_PATH=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        if: matrix.component == 'frontend'
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: ${{ steps.pnpm-store.outputs.STORE_PATH }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('frontend/pnpm-lock.yaml') }}
+      - name: Install frontend dependencies
+        if: matrix.component == 'frontend'
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Lint frontend
+        if: matrix.component == 'frontend'
+        working-directory: frontend
+        run: pnpm run lint
+      - name: Type-check frontend
+        if: matrix.component == 'frontend'
+        working-directory: frontend
+        run: pnpm exec vue-tsc --noEmit
+
   deploy:
     if: github.event_name == 'workflow_dispatch' || vars.IAM_AUTO_DEPLOY == 'true'
-    needs: build
+    needs: [build, verify]
     runs-on: ubuntu-latest
     environment: production
     steps:

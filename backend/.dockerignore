@@ -1,0 +1,16 @@
+# 镜像构建上下文只保留 Dockerfile 实际 COPY 的内容：requirements.lock、app/、migrations/、
+# alembic.ini、manage.py、docker-entrypoint.sh。排除本地密钥、虚拟环境与各类缓存。
+# 注意：.dockerignore 的模式只匹配上下文根目录，嵌套目录必须用 **/ 前缀（如 app/**/__pycache__）。
+# tests/ 不排除：当前 Dockerfile 不 COPY 它，保留在上下文中以免镜像内跑测试时缺文件。
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+**/*.pyc
+.pytest_cache/
+.ruff_cache/
+*.tsbuildinfo
+.git/
