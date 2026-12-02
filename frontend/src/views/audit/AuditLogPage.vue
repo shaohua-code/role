@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 type DayjsLike = { isValid: () => boolean; toISOString: () => string }
 import { api } from '@/api'
 import { ADMIN_API_PREFIX } from '@/api/capabilities'
@@ -91,26 +91,38 @@ const targetTypeOptions = Object.entries(AUDIT_TARGET_TYPE_LABELS)
 const actorOptions = ref<ActorOption[]>([])
 const actorSearching = ref(false)
 let actorSearchTimer: ReturnType<typeof setTimeout> | undefined
+// 操作者候选请求序号：防抖后仍可能有多个请求并发，只允许最后一次搜索的结果落地。
+let actorSearchSequence = 0
 function searchActors(keyword: string): void {
   if (actorSearchTimer) clearTimeout(actorSearchTimer)
   const trimmed = keyword.trim()
   if (!trimmed) {
+    // 关键字清空：作废进行中的搜索并复位加载态，避免旧响应回填已清空的候选。
+    actorSearchSequence += 1
+    actorSearching.value = false
     actorOptions.value = []
     return
   }
   actorSearchTimer = setTimeout(async () => {
+    const sequence = ++actorSearchSequence
     actorSearching.value = true
     try {
-      actorOptions.value = await api<ActorOption[]>(
+      const options = await api<ActorOption[]>(
         `${ADMIN_API_PREFIX}/audit/actor-options?q=${encodeURIComponent(trimmed)}`)
+      if (sequence === actorSearchSequence) actorOptions.value = options
     } catch {
       // 候选搜索失败不打断筛选：保留已选值，选择器清空重试即可。
-      actorOptions.value = []
+      if (sequence === actorSearchSequence) actorOptions.value = []
     } finally {
-      actorSearching.value = false
+      if (sequence === actorSearchSequence) actorSearching.value = false
     }
   }, 250)
 }
+
+// 组件卸载时清理防抖定时器，避免离开页面后仍触发操作者候选搜索。
+onBeforeUnmount(() => {
+  if (actorSearchTimer) clearTimeout(actorSearchTimer)
+})
 const actorSelectOptions = computed(() => actorOptions.value.map(item => ({
   value: item.id,
   label: item.display_name ? `${item.display_name}（${item.email}）` : item.email,

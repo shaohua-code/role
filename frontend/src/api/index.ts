@@ -110,7 +110,9 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   if (!response.ok) {
     const result = await response.json().catch(() => null) as { detail?: unknown } | null
-    if (response.status === 401) {
+    // 认证端点（登录 / 注册 / 续期）返回的 401 只表示凭据或挑战无效：不清令牌、不广播登出，
+    // 否则在另一个标签页输错密码会把已登录的会话踢下线。
+    if (response.status === 401 && !refreshExcluded) {
       setToken(null)
       window.dispatchEvent(new Event('iam:unauthorized'))
     }

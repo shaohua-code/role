@@ -278,6 +278,7 @@ async function initializeConsole(user: { id?: string; capabilities?: Capabilitie
 
   if (mode === 'no_access') {
     consoleMode.value = 'no_access'
+    resetConsoleState()
     await router.replace('/no-access')
     return
   }
@@ -285,6 +286,7 @@ async function initializeConsole(user: { id?: string; capabilities?: Capabilitie
   const capabilityTenants = capabilities.value.tenants
   if (!capabilityTenants.length) {
     consoleMode.value = 'no_access'
+    resetConsoleState()
     await router.replace('/no-access')
     return
   }
@@ -378,16 +380,33 @@ async function signOutFromMenu(): Promise<void> {
   await signOut()
 }
 
+// 会话结束（登出 / 会话失效 / 无权访问）时统一重置壳层状态：共享字典与已访问页面缓存
+// 不能跨账号残留，否则下一位登录者会沿用上一位的租户 / 应用 / 角色下拉，
+// 或用新令牌去请求上一位访问过的页面而收到成批 403。
+function resetConsoleState(): void {
+  tenants.value = []; applications.value = []; roleOptions.value = []
+  overview.value = null
+  dictionariesReady.value = false
+  platformCatalogGeneration.value = 0
+  visitedPages.value = new Set<PageKey>()
+}
+
+// 会话失效（本页 401 或其他标签页的登出广播）：只更新本地状态，不再广播，避免循环。
+function onUnauthorized(): void {
+  token.value = null; currentUser.value = null; capabilities.value = null
+  clearCapabilities()
+  consoleMode.value = 'no_access'
+  resetConsoleState()
+}
+
 async function signOut(): Promise<void> {
   try { await api('/auth/logout', { method: 'POST' }) } catch { /* 令牌过期时本地仍须可退出。 */ }
   setToken(null); token.value = null; currentUser.value = null
-  consoleMode.value = 'no_access'; tenants.value = []; applications.value = []; roleOptions.value = []
+  consoleMode.value = 'no_access'
   capabilities.value = null
   clearCapabilities()
   setCachedCapabilities(null)
-  dictionariesReady.value = false
-  platformCatalogGeneration.value = 0
-  overview.value = null
+  resetConsoleState()
 }
 
 function setPage(next: PageKey): void {
@@ -436,7 +455,7 @@ onMounted(async () => {
   // 用户下拉 Esc 收起监听（同外观面板键盘可达口径）。
   window.addEventListener('keydown', onShellKeydown)
   // api.ts 已清除本标签页 token 并广播其他标签页；此处只更新 Vue 状态，避免收到远端事件后再次广播。
-  window.addEventListener('iam:unauthorized', () => { token.value = null; currentUser.value = null; capabilities.value = null; clearCapabilities(); consoleMode.value = 'no_access' })
+  window.addEventListener('iam:unauthorized', onUnauthorized)
   // 状态探测与认证会话恢复并行，探针慢或失败不阻塞后台登录。
   startReadinessPolling()
   if (token.value) {
@@ -461,6 +480,7 @@ onUnmounted(() => {
   disposeTableFit()
   disposeReadinessPolling()
   window.removeEventListener('keydown', onShellKeydown)
+  window.removeEventListener('iam:unauthorized', onUnauthorized)
 })
 </script>
 

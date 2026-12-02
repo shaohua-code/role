@@ -3,7 +3,8 @@
 // 正文与可见思考是两条独立流（设计文档 §3.2）；停止后的答案标记为「已中止」，不伪装完成。
 // 渲染规格对齐主流 AI 对话产品：markdown-it + highlight.js 富 Markdown、可折叠思考块、
 // 三点加载动画、示例 prompt 空状态、贴底跟随 + 回到底部悬浮按钮（用户上滚即暂停跟随）。
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { message as antdMessage } from 'ant-design-vue'
 import {
   ArrowDownOutlined, CheckOutlined, CopyOutlined, DownOutlined, EditOutlined,
   RedoOutlined, SendOutlined, StopOutlined, ThunderboltOutlined,
@@ -77,6 +78,8 @@ function commitEdit(): void {
 // ── 复制（答案 / 请求 ID / 代码块），带「已复制」瞬时反馈 ─────────────────────
 const copiedKey = ref('')
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
+// 代码块复制按钮的文案还原定时器：同一时刻可能有多个代码块处于反馈期，卸载时统一清理。
+const codeCopyTimers = new Set<ReturnType<typeof setTimeout>>()
 
 function markCopied(key: string): void {
   copiedKey.value = key
@@ -84,8 +87,11 @@ function markCopied(key: string): void {
   copiedTimer = setTimeout(() => { copiedKey.value = '' }, 1600)
 }
 
+// 复制成功后才展示「已复制」；失败（权限被拒等）给出提示，避免未处理的 Promise rejection。
 function copyText(text: string, key: string): void {
-  void navigator.clipboard?.writeText(text).then(() => markCopied(key))
+  void navigator.clipboard?.writeText(text)
+    .then(() => markCopied(key))
+    .catch(() => { antdMessage.error('复制失败，请手动选择文本复制') })
 }
 
 // Markdown 代码块复制按钮在 v-html 内，走消息区 click 事件委托；文案就地反馈。
@@ -93,10 +99,22 @@ function onContentClick(event: MouseEvent): void {
   const target = (event.target as HTMLElement).closest?.('[data-md-copy]') as HTMLElement | null
   if (!target) return
   const code = target.closest('[data-md-block]')?.querySelector('code')?.textContent ?? ''
-  void navigator.clipboard?.writeText(code)
+  // 复制失败时还原按钮文案并提示，避免停留在「已复制」造成误判。
+  void navigator.clipboard?.writeText(code).catch(() => {
+    target.textContent = '复制'
+    antdMessage.error('复制失败，请手动选择代码复制')
+  })
   target.textContent = '已复制'
-  setTimeout(() => { target.textContent = '复制' }, 1600)
+  const timer = setTimeout(() => { codeCopyTimers.delete(timer); target.textContent = '复制' }, 1600)
+  codeCopyTimers.add(timer)
 }
+
+// 卸载时清理复制反馈定时器，避免回调在组件销毁后继续执行。
+onBeforeUnmount(() => {
+  if (copiedTimer) clearTimeout(copiedTimer)
+  for (const timer of codeCopyTimers) clearTimeout(timer)
+  codeCopyTimers.clear()
+})
 
 // ── 思考块折叠：流式中默认展开，完成后默认折叠；用户点击后以其为准 ───────────
 const thinkingOpen = reactive<Record<string, boolean>>({})
@@ -115,8 +133,19 @@ function isThinkingPhase(message: TestChatMessage): boolean {
 }
 
 // ── Markdown 正文：流式渲染 + 末尾光标 ───────────────────────────────────────
+// 渲染缓存按消息对象惰性存储：父组件每个 SSE 事件都会替换消息数组并触发本组件重渲染，
+// 但只有正文或光标态变化的消息才需要重跑 markdown-it + highlight.js，其余直接复用上次的 HTML。
+// 以 WeakMap 作键：会话重置后旧消息被回收，缓存随之释放，不会随轮次累积。
+const renderedCache = new WeakMap<TestChatMessage, { answer: string; cursor: boolean; html: string }>()
+
 function renderedAnswer(message: TestChatMessage): string {
-  return renderMarkdown(message.answer, { cursor: message.status === 'streaming' && Boolean(message.answer) })
+  const cursor = message.status === 'streaming' && Boolean(message.answer)
+  const cached = renderedCache.get(message)
+  // 未变化的消息其 answer 仍是同一字符串引用，这里的比较为常量开销。
+  if (cached && cached.answer === message.answer && cached.cursor === cursor) return cached.html
+  const html = renderMarkdown(message.answer, { cursor })
+  renderedCache.set(message, { answer: message.answer, cursor, html })
+  return html
 }
 
 // 消息时间戳（HH:MM:SS，24 小时制）。

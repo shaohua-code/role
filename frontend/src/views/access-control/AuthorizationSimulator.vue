@@ -78,8 +78,13 @@ async function loadTenantMembers(): Promise<Row[]> {
   }))
 }
 
+// 成员列表请求序号：切换租户与「刷新选项」都会重写成员列表，只允许最后一次请求的结果落地。
+let memberRequestSequence = 0
+
 async function loadOptions(): Promise<void> {
   loading.value = true
+  // 整体刷新会重拉成员：作废进行中的租户切换成员请求，并以本次序号守住成员列表的写入。
+  const sequence = ++memberRequestSequence
   try {
     const needTenantFetch = !props.seedTenants.length
     const needApplicationFetch = !props.seedApplications.length
@@ -90,7 +95,8 @@ async function loadOptions(): Promise<void> {
       api<Row[] | { items: Row[] }>(`${ADMIN_API_PREFIX}/permissions?limit=1000`).then(result => asPagedList(result).items),
     ])
     tenants.value = tenantRows.filter(row => row.status === 'active')
-    users.value = userRows
+    // 刷新期间租户已被切换时，成员列表由切换后的请求负责，这里不回写旧租户成员。
+    if (sequence === memberRequestSequence) users.value = userRows
     applications.value = applicationRows.filter(row => row.status === 'active')
     permissions.value = permissionRows
     if (!form.tenant_id) form.tenant_id = String(tenants.value[0]?.id || '')
@@ -104,8 +110,16 @@ async function loadOptions(): Promise<void> {
 // 租户模式切换租户后重拉成员列表；平台模式用户是全局目录，无需重拉。
 watch(() => form.tenant_id, async () => {
   if (!props.seedTenants.length) return
+  // 快速连续切换租户时只让最后一次请求落地，避免慢的旧响应覆盖新租户成员。
+  const sequence = ++memberRequestSequence
   form.user_id = ''
-  try { users.value = await loadTenantMembers() } catch { users.value = [] }
+  try {
+    const members = await loadTenantMembers()
+    if (sequence === memberRequestSequence) users.value = members
+  } catch {
+    // 被后续请求取代的失败响应直接丢弃，只有最新请求失败才清空列表。
+    if (sequence === memberRequestSequence) users.value = []
+  }
 })
 
 async function simulate(): Promise<void> {
