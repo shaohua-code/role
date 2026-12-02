@@ -281,11 +281,10 @@ def replace_user_group_roles(group_id: UUID, body: UserGroupRolesUpdate, request
     )).all()
     if {role.id for role in roles} != requested_ids:
         raise HTTPException(422, "角色列表包含不属于该租户的角色")
-    # 范围只能向下：与 users.py 绑定角色同口径，逐角色校验操作者范围秩 ≥ 角色范围秩，
-    # 越秩抛 403 且事务不写入，堵住经用户组挂角色渠道的提权缺口。
+    # 任命天花板与绑定角色同口径（按目标租户内计算）：模板管理员仅上级范围可任命，
+    # 自定义角色范围秩不得高于操作者；越秩抛 403 且事务不写入，堵住经用户组挂角色的提权缺口。
     for role in roles:
-        PermissionEnforcer.ensure_scope(actor, db, ActorVisibility.effective_role_scope(role),
-                                        detail="不能绑定高于自己授权范围的角色")
+        PermissionEnforcer.ensure_role_appointment_ceiling(actor, db, group.tenant_id, role)
     current_ids = set(db.scalars(select(UserGroupRole.role_id).where(
         UserGroupRole.group_id == group.id, UserGroupRole.tenant_id == group.tenant_id,
     )).all())

@@ -226,6 +226,9 @@ def resend_invitation(invitation_id: UUID, body: AdminInvitationResend, request:
         raise HTTPException(409, "已撤销的邀请不可重发；请新建邀请")
     tenant = db.get(Tenant, invite.tenant_id)
     role = db.get(Role, invite.role_id)
+    if role:
+        # 重发等于再次预任命该角色：与新建邀请同闸，复核操作者的任命天花板（范围按租户内计算）。
+        PermissionEnforcer.ensure_role_appointment_ceiling(actor, db, invite.tenant_id, role)
     now = datetime.now(timezone.utc)
     raw_token = secrets.token_urlsafe(48)
     # 旧链接立即失效（token_hash 被覆盖），有效期从当前时间顺延。

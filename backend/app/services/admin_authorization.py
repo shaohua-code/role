@@ -90,9 +90,10 @@ class AdminAccessGuard:
     def has_active_tenant_membership(actor: User, tenant_id: UUID, db: Session) -> bool:
         """操作者是否在目标租户持有活动成员关系（跨租户访问的成员关系闸门）。
 
-        `scope_at_least` 取操作者跨所有成员关系的最高角色范围，不能证明其属于
-        本次请求的目标租户（产品需求 §3.2：租户级数据边界以操作者的活动租户
-        成员关系为准）；按 ID 访问的单项端点必须先过这道闸门。
+        成员身份只是必要条件：`scope_at_least` 取操作者跨所有成员关系的最高角色范围，
+        不能证明其属于本次请求的目标租户（产品需求 §3.2：租户级数据边界以操作者的
+        活动租户成员关系为准）；按 ID 访问的单项端点必须先过这道闸门，再用
+        `scope_at_least_in_tenant` 在目标租户内取范围，二者共同收口跨租户访问。
         """
         return db.scalar(select(TenantMembership.id).where(
             TenantMembership.user_id == actor.id,
@@ -128,9 +129,9 @@ class AdminAccessGuard:
         # 这里统一前置拦截，堵住租户级范围分支「有范围秩即放行」的跨租户缺口。
         if not AdminAccessGuard.has_active_tenant_membership(actor, tenant_id, db):
             return False
-        # 范围闸门：租户级及以上（超管/租户管理员）管本租户全部应用；
+        # 范围闸门按目标租户内计算：成员身份与「在本租户内」租户级及以上，二者缺一不可。
         # 密钥轮换仍需持 button.apps.secret 节点，不能被普通管理权隐式继承。
-        if PermissionEnforcer.scope_at_least(actor, db, ROLE_SCOPE_TENANT):
+        if PermissionEnforcer.scope_at_least_in_tenant(actor, db, tenant_id, ROLE_SCOPE_TENANT):
             if rotate_secret:
                 return PermissionEnforcer.user_has_management_code(
                     actor, db, APPLICATION_SECRET_ROTATE,

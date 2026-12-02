@@ -48,10 +48,11 @@ def _ensure_app_role_binding_permission(
     """P405 任命链：任命应用管理员（app.admin 模板）需租户级及以上范围；应用级只能维护本应用角色。"""
     if is_platform_admin_user(actor, db):
         return
-    # 任命/撤职应用管理员是租户级能力：范围闸门收口（应用级不能向上）。
+    # 任命/撤职应用管理员是租户级能力：范围闸门收口（应用级不能向上）；
+    # 范围按应用所属租户内计算，租户 A 的管理员不能凭 A 的范围在 B 任命。
     if role.key == L2_ROLE_KEY:
-        PermissionEnforcer.ensure_scope(
-            actor, db, ROLE_SCOPE_TENANT,
+        PermissionEnforcer.ensure_scope_in_tenant(
+            actor, db, application.tenant_id, ROLE_SCOPE_TENANT,
             detail="任命应用管理员需要租户级及以上范围",
         )
         return

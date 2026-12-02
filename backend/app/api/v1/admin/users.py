@@ -36,22 +36,24 @@ from app.services.role_provisioning import (
 router = APIRouter(tags=["用户管理"])
 
 
-def _assert_user_within_actor_boundary(actor: User, db: Session, user: User) -> None:
+def _assert_user_within_actor_boundary(actor: User, db: Session, user: User, *, code: str) -> None:
     """目标用户边界闸：读/写路径统一（超管放行，404 隐藏存在性）。
 
-    1. 数据边界：目标用户至少一个活跃成员身份落在操作者管理租户范围内；
+    1. 数据边界：目标用户至少一个活跃成员身份落在操作者「持有 code 的租户」内。
+       管理面节点的效力以授予它的角色所绑定的成员身份为界：租户 A 的管理员
+       不能凭 A 的节点查看或操作只在租户 B 有关系的用户（跨租户收口）；
     2. 层级保护：非超管不得操作持有平台类角色（application_id IS NULL，含
        platform.admin / tenant.admin 模板与全局自定义）的账号——租户/应用级
        管理员停用、重置或枚举上级账号是平台接管链入口，一律 404。
     """
     if is_platform_admin_user(actor, db):
         return
-    tenant_scope = ActorVisibility.list_actor_management_tenant_ids(actor, db) or set()
+    code_scope = PermissionEnforcer.list_actor_code_tenant_ids(actor, db, code) or set()
     memberships = db.scalars(select(TenantMembership).where(
         TenantMembership.user_id == user.id,
         TenantMembership.status == "active",
     )).all()
-    if not any(membership.tenant_id in tenant_scope for membership in memberships):
+    if not any(membership.tenant_id in code_scope for membership in memberships):
         raise HTTPException(404, "用户不存在")
     holds_platform_role = db.scalar(
         select(Role.id)
@@ -77,8 +79,8 @@ def list_user_sessions(user_id: UUID, actor: User = Depends(current_user),
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(404, "用户不存在")
-    # 数据边界：非超管只能查看自身管理租户内成员的会话。
-    _assert_user_within_actor_boundary(actor, db, user)
+    # 数据边界：非超管只能查看自身「持 menu.users 的租户」内成员的会话。
+    _assert_user_within_actor_boundary(actor, db, user, code="menu.users")
     now = datetime.now(timezone.utc)
     items: list[dict] = []
 
@@ -105,7 +107,9 @@ def list_user_sessions(user_id: UUID, actor: User = Depends(current_user),
         .group_by(OAuthRefreshToken.family_id)
         .subquery()
     )
-    oidc_sessions = db.execute(
+    # 数据边界：非超管只出「持 menu.users 的租户」内应用的会话，其他租户的会话不可见。
+    session_scope = PermissionEnforcer.list_actor_code_tenant_ids(actor, db, "menu.users")
+    oidc_query = (
         select(OAuthRefreshToken, Application, family_history.c.started_at)
         .join(Application, Application.id == OAuthRefreshToken.application_id)
         .join(family_history, family_history.c.family_id == OAuthRefreshToken.family_id)
@@ -114,8 +118,10 @@ def list_user_sessions(user_id: UUID, actor: User = Depends(current_user),
             OAuthRefreshToken.revoked_at.is_(None),
             OAuthRefreshToken.expires_at > now,
         )
-        .order_by(OAuthRefreshToken.created_at.desc())
-    ).all()
+    )
+    if session_scope is not None:
+        oidc_query = oidc_query.where(Application.tenant_id.in_(session_scope))
+    oidc_sessions = db.execute(oidc_query.order_by(OAuthRefreshToken.created_at.desc())).all()
     seen_families: set[UUID] = set()
     for session, application, started_at in oidc_sessions:
         if session.family_id in seen_families:
@@ -149,7 +155,7 @@ def revoke_user_session(
     if not user:
         raise HTTPException(404, "用户不存在")
     # 目标边界：非超管只能撤销自身管理租户内非平台角色账号的会话。
-    _assert_user_within_actor_boundary(actor, db, user)
+    _assert_user_within_actor_boundary(actor, db, user, code="button.users.manage")
     # 避免管理员误操作当前身份导致管理台立即失去权限；本人仍可通过“安全退出”注销当前设备。
     if actor.id == user_id:
         raise HTTPException(400, "不能从用户管理中远程注销当前管理员账号；请使用安全退出")
@@ -197,17 +203,22 @@ def revoke_user_session(
     return {"user_id": str(user_id), "session_type": session_type,
             "session_id": str(session_id), "revoked_at": revoked_at}
 
-def list_user_effective_permissions(db: Session, user_id: UUID) -> list[dict]:
+def list_user_effective_permissions(
+    db: Session, user_id: UUID, *, tenant_ids: set[UUID] | None = None,
+) -> list[dict]:
     """G28 有效权限码并集 + 来源（直授角色 / 用户组继承）。
 
     只统计活动成员身份、活动角色、活动权限；组停用不参与继承（与 EffectiveRoleResolver.list_effective_roles 同口径）。
+    tenant_ids 给定时只统计这些租户内的成员身份（非超管查看他人档案时的数据边界）。
     """
-    membership_rows = db.execute(
+    membership_query = (
         select(TenantMembership, Tenant)
         .join(Tenant, Tenant.id == TenantMembership.tenant_id)
         .where(TenantMembership.user_id == user_id, TenantMembership.status == "active")
-        .order_by(Tenant.name)
-    ).all()
+    )
+    if tenant_ids is not None:
+        membership_query = membership_query.where(TenantMembership.tenant_id.in_(tenant_ids))
+    membership_rows = db.execute(membership_query.order_by(Tenant.name)).all()
     aggregated: dict[str, dict] = {}
     for membership, tenant in membership_rows:
         role_ids = list(db.scalars(EffectiveRoleResolver.authorized_role_ids_statement(membership.id, tenant.id)).all())
@@ -309,12 +320,18 @@ def get_user_profile(user_id: UUID, actor: User = Depends(current_user),
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(404, "用户不存在")
-    # 数据边界：非超管只能查看自身管理租户内非平台角色账号的完整档案。
-    _assert_user_within_actor_boundary(actor, db, user)
-    membership_rows = db.execute(
+    # 数据边界：非超管只能查看自身「持 menu.users 的租户」内非平台角色账号的完整档案。
+    _assert_user_within_actor_boundary(actor, db, user, code="menu.users")
+    # 跨租户收口：非超管只返回其「持 menu.users 的租户」内的成员关系、角色、权限与会话，
+    # 目标用户在其他租户的数据不出档案。
+    visible_scope = PermissionEnforcer.list_actor_code_tenant_ids(actor, db, "menu.users")
+    membership_query = (
         select(TenantMembership, Tenant).join(Tenant, Tenant.id == TenantMembership.tenant_id)
-        .where(TenantMembership.user_id == user_id).order_by(TenantMembership.created_at)
-    ).all()
+        .where(TenantMembership.user_id == user_id)
+    )
+    if visible_scope is not None:
+        membership_query = membership_query.where(TenantMembership.tenant_id.in_(visible_scope))
+    membership_rows = db.execute(membership_query.order_by(TenantMembership.created_at)).all()
     membership_ids = [membership.id for membership, _ in membership_rows]
     bindings: list[dict] = []
     if membership_ids:
@@ -358,7 +375,7 @@ def get_user_profile(user_id: UUID, actor: User = Depends(current_user),
             ],
         } for membership, tenant in membership_rows],
         "role_bindings": bindings,
-        "effective_permissions": list_user_effective_permissions(db, user_id),
+        "effective_permissions": list_user_effective_permissions(db, user_id, tenant_ids=visible_scope),
         "sessions": list_user_sessions(user_id, actor=actor, db=db)["items"],
         "recent_auth_events": recent_auth_events,
     }
@@ -375,9 +392,10 @@ def list_users(q: str | None = None, actor: User = Depends(current_user),
         escaped = (q[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"))
         stmt = stmt.where(User.email.ilike(f"%{escaped}%", escape="\\")
                           | User.display_name.ilike(f"%{escaped}%", escape="\\"))
-    # 数据边界：超管全域；租户级限自己活跃成员身份所在租户；
-    # 应用级收口到「绑定应用的用户」（角色钉住可见应用的成员），不放宽到同租户全部用户。
-    tenant_scope = ActorVisibility.list_actor_management_tenant_ids(actor, db)
+    # 数据边界：超管全域；非超管只在「操作者持 menu.users 的租户」内出用户——
+    # 节点效力以授予它的角色所绑定的成员身份为界，租户 A 的管理员看不到只在 B 有关系的用户。
+    # 租户级可见该范围内全部用户；应用级收口到「绑定应用的用户」（角色钉住可见应用的成员）。
+    tenant_scope = PermissionEnforcer.list_actor_code_tenant_ids(actor, db, "menu.users")
     if tenant_scope is not None:
         if PermissionEnforcer.scope_at_least(actor, db, ROLE_SCOPE_TENANT):
             if not tenant_scope:
@@ -432,6 +450,11 @@ def create_user(body: AdminUserCreate, request: Request, actor: User = Depends(c
         for tenant in tenants:
             if tenant.slug == PLATFORM_TENANT_SLUG:
                 raise HTTPException(422, "平台管理租户为系统保留租户，不支持业务成员")
+    # 跨租户收口：必须在每个所选租户内持有 button.users.manage——租户 A 的管理员
+    # 不能凭 A 的节点在只是普通成员的租户 B 建人。
+    for tenant in tenants:
+        PermissionEnforcer.ensure_codes(actor, db, "button.users.manage", tenant_id=tenant.id,
+                                        detail="无权在该租户内创建用户")
     email = str(body.email).casefold()
     if db.scalar(select(User.id).where(User.email == email)): raise HTTPException(409, "邮箱已存在")
     # 组织归属校验：必须属于所选租户；按租户分组便于设置主组织。
@@ -467,14 +490,8 @@ def create_user(body: AdminUserCreate, request: Request, actor: User = Depends(c
                 visible_apps = ActorVisibility.list_actor_visible_application_ids(actor, db)
                 if visible_apps is not None and role.application_id not in visible_apps:
                     raise HTTPException(403, "不能绑定不在你数据边界内的应用角色")
-        if role.key == L1_ROLE_KEY and not platform_actor:
-            raise HTTPException(403, "不能任命平台超级管理员")
-        if role.key == L3_ROLE_KEY and not platform_actor:
-            raise HTTPException(403, "不能任命租户管理员")
-        if role.key == L2_ROLE_KEY and role.application_id and not platform_actor:
-            PermissionEnforcer.ensure_scope(actor, db, ROLE_SCOPE_TENANT, detail="任命应用管理员需要租户级及以上范围")
-        elif role.key not in TEMPLATE_ROLE_KEYS:
-            PermissionEnforcer.ensure_scope(actor, db, ActorVisibility.effective_role_scope(role), detail="不能绑定高于自己授权范围的角色")
+        # 任命天花板：模板管理员仅上级范围可任命，自定义角色按租户内范围秩判定（只能向下）。
+        PermissionEnforcer.ensure_role_appointment_ceiling(actor, db, tenant_ids[0], role)
 
     user = User(email=email, display_name=body.display_name, password_hash=hash_password(body.initial_password))
     db.add(user); flush_or_conflict(db)
@@ -545,7 +562,7 @@ def set_user_status(user_id: UUID, body: UserStatusUpdate, request: Request,
     row = db.scalar(select(User).where(User.id == user_id).with_for_update())
     if not row: raise HTTPException(404, "用户不存在")
     # 目标边界：非超管不能停用/锁定越边界账号或平台角色账号（含空操作探测，一并 404）。
-    _assert_user_within_actor_boundary(actor, db, row)
+    _assert_user_within_actor_boundary(actor, db, row, code="button.users.manage")
     if row.status != body.expected_status:
         raise HTTPException(status_code=409, detail="用户状态已被其他管理员修改，请刷新后重试")
     if row.status == body.status:
@@ -596,7 +613,7 @@ def reset_user_password(user_id: UUID, body: AdminPasswordReset, request: Reques
     if not row:
         raise HTTPException(404, "用户不存在")
     # 目标边界：非超管不能重置越边界账号或平台角色账号的密码。
-    _assert_user_within_actor_boundary(actor, db, row)
+    _assert_user_within_actor_boundary(actor, db, row, code="button.users.manage")
     if row.status != "active":
         raise HTTPException(400, "仅允许为启用状态的用户重置密码；停用/锁定账号请先恢复启用")
 

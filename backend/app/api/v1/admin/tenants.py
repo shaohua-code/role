@@ -113,7 +113,8 @@ def set_tenant_status(tenant_id: UUID, status: str, request: Request, actor: Use
     """启停租户；停用时撤销旗下应用的 OAuth 刷新令牌，阻断旧会话续期。"""
     PermissionEnforcer.ensure_roles(actor, db, [L1_ROLE_KEY], detail="缺少管理角色（原 platform.tenant.manage）")
     if status not in {"active", "disabled"}: raise HTTPException(422, "状态仅支持 active 或 disabled")
-    row = db.get(Tenant, tenant_id)
+    # 行锁串行化并发启停：撤销刷新令牌的级联与状态写入必须在同一事务内对同一行排序。
+    row = db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
     if not row: raise HTTPException(404, "租户不存在")
     # 平台引导租户承载系统应用与 L1 角色/引导超管宿主，停用会锁死整个平台管理面；
     # 恢复为 active 走幂等放行，只在 disabled 分支拦截。

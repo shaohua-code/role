@@ -21,6 +21,7 @@ from app.services.admin_authorization import ORGANIZATION_MANAGE, AdminAccessGua
 from app.services.rbac_guards import AuthVersionService, PermissionEnforcer
 from app.services.role_provisioning import L3_ROLE_KEY
 from app.schemas.organizations import (
+    MembershipJoinUpdate,
     MembershipOrganizationsUpdate,
     MembershipStatusUpdate,
     OrganizationCreate,
@@ -193,7 +194,8 @@ def create_organization(body: OrganizationCreate, request: Request,
 def update_organization(organization_id: UUID, body: OrganizationUpdate, request: Request,
                         actor: User = Depends(current_user), db: Session = Depends(get_db_session)) -> dict:
     """编辑组织名称/状态/父节点，并拒绝自引用和向下移动导致的循环。"""
-    row = db.get(Organization, organization_id)
+    # 行锁串行化同一组织的并发编辑：父链环检依赖读取到的父节点快照，无锁时并发移动可能成环。
+    row = db.scalar(select(Organization).where(Organization.id == organization_id).with_for_update())
     if not row:
         raise HTTPException(404, "组织不存在")
     if not AdminAccessGuard.has_organization_admin_access(actor, row.tenant_id, db, manage=True):
@@ -372,6 +374,108 @@ def set_user_membership_status(
     commit_or_conflict(db)
     return {"user_id": str(user_id), "tenant_id": str(tenant_id), "status": membership.status,
             "membership_version": membership.auth_version}
+
+
+@router.post("/users/{user_id}/memberships", status_code=201)
+def add_user_memberships(
+    user_id: UUID,
+    body: MembershipJoinUpdate,
+    request: Request,
+    actor: User = Depends(current_user),
+    db: Session = Depends(get_db_session),
+) -> dict:
+    """管理员直加租户：把全局用户批量加入活动租户；disabled / departed 关系直接恢复为在职。
+
+    产品需求 §11-13：离职成员可直接重新加入，不再强制重走邀请。恢复 departed 不带回
+    旧授权（离职时角色 / 用户组 / 组织归属已清除），语义与全新成员一致。
+    逐租户判权与校验全部通过后才写入：任一租户失败则整体不落库。
+    """
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(404, "用户不存在")
+    platform_actor = is_platform_admin_user(actor, db)
+    targets: list[Tenant] = []
+    for tenant_id in dict.fromkeys(body.tenant_ids):
+        # organizations_router 同时挂在 /admin 与 /tenant-admin 下：必须在 handler 内按目标租户判权。
+        AdminAccessGuard.require_organization_admin_access(actor, tenant_id, db, manage=True)
+        tenant = db.get(Tenant, tenant_id)
+        if not tenant or tenant.status != "active":
+            raise HTTPException(422, "租户不存在或已停用")
+        if not platform_actor and tenant.slug == PLATFORM_TENANT_SLUG:
+            raise HTTPException(422, "平台管理租户为系统保留租户，不支持业务成员")
+        targets.append(tenant)
+
+    added: list[str] = []
+    restored: list[str] = []
+    for tenant in targets:
+        membership = db.scalar(select(TenantMembership).where(
+            TenantMembership.user_id == user_id,
+            TenantMembership.tenant_id == tenant.id,
+        ).with_for_update())
+        if membership is None:
+            db.add(TenantMembership(user_id=user_id, tenant_id=tenant.id, status="active"))
+            added.append(str(tenant.id))
+        elif membership.status != "active":
+            # 恢复 disabled / departed：提升成员版本，让停用 / 离职前的应用凭证不会随恢复复活。
+            membership.status = "active"
+            membership.auth_version = (membership.auth_version or 1) + 1
+            restored.append(str(tenant.id))
+    if added or restored:
+        audit(db, actor, request, "membership.add", "user", str(user_id), {
+            "added_tenant_ids": added, "restored_tenant_ids": restored,
+        })
+        commit_or_conflict(db)
+    return {"user_id": str(user_id), "added_tenant_ids": added, "restored_tenant_ids": restored}
+
+
+@router.delete("/users/{user_id}/memberships/{tenant_id}", status_code=204)
+def remove_user_membership(
+    user_id: UUID,
+    tenant_id: UUID,
+    request: Request,
+    actor: User = Depends(current_user),
+    db: Session = Depends(get_db_session),
+) -> None:
+    """彻底删除租户成员关系：成员记录与该租户的角色 / 用户组 / 组织归属一并移除，不保留历史。
+
+    与「标记离职」不同：离职保留成员记录与审计轨迹；删除后可通过直加租户重新添加。
+    先撤销该租户应用的会话与未兑换凭证，再移除授权关系与成员记录；不能删除自己的成员关系。
+    """
+    AdminAccessGuard.require_organization_admin_access(actor, tenant_id, db, manage=True)
+    if user_id == actor.id:
+        raise HTTPException(400, "不能删除当前管理员自己的租户成员关系")
+    membership = db.scalar(select(TenantMembership).where(
+        TenantMembership.user_id == user_id,
+        TenantMembership.tenant_id == tenant_id,
+    ).with_for_update())
+    if not membership:
+        raise HTTPException(404, "租户成员不存在")
+    now = datetime.now(timezone.utc)
+    previous_status = membership.status
+    application_ids = select(Application.id).where(Application.tenant_id == tenant_id)
+    db.execute(update(OAuthRefreshToken).where(
+        OAuthRefreshToken.user_id == user_id,
+        OAuthRefreshToken.application_id.in_(application_ids),
+        OAuthRefreshToken.revoked_at.is_(None),
+    ).values(revoked_at=now))
+    db.execute(update(OAuthAuthorizationCode).where(
+        OAuthAuthorizationCode.user_id == user_id,
+        OAuthAuthorizationCode.application_id.in_(application_ids),
+        OAuthAuthorizationCode.consumed_at.is_(None),
+    ).values(consumed_at=now))
+    db.execute(update(OAuthConsentRequest).where(
+        OAuthConsentRequest.user_id == user_id,
+        OAuthConsentRequest.application_id.in_(application_ids),
+        OAuthConsentRequest.consumed_at.is_(None),
+    ).values(consumed_at=now))
+    db.execute(delete(RoleBinding).where(RoleBinding.membership_id == membership.id))
+    db.execute(delete(UserGroupMembership).where(UserGroupMembership.membership_id == membership.id))
+    db.execute(delete(MembershipOrganization).where(MembershipOrganization.membership_id == membership.id))
+    db.delete(membership)
+    audit(db, actor, request, "membership.remove", "user", str(user_id), {
+        "tenant_id": str(tenant_id), "membership_status": previous_status,
+    })
+    commit_or_conflict(db)
 
 
 @router.put("/users/{user_id}/organizations")

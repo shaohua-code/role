@@ -15,14 +15,20 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
-from app.api.v1.admin.access_control import bind_role
-from app.api.v1.admin.users import create_user
+from app.api.v1.admin.access_control import (
+    bind_role,
+    grant_permission,
+    replace_user_role_bindings,
+    unbind_role,
+)
+from app.api.v1.admin.users import create_user, get_user_profile, list_users
 from app.db.base import Base
 from app.models.application import Application
-from app.models.authorization import Permission, Role, RoleBinding
+from app.models.authorization import Permission, Role, RoleBinding, RolePermission
 from app.models.identity import Tenant, TenantMembership, User
-from app.schemas.access_control import RoleBindingCreate
+from app.schemas.access_control import MembershipRoleBindingsUpdate, RoleBindingCreate
 from app.schemas.auth import AdminUserCreate
+from app.services.admin_authorization import AdminAccessGuard
 from app.services.effective_roles import EffectiveRoleResolver
 from app.services.rbac_guards import ActorVisibility
 from app.services.role_provisioning import (
@@ -270,6 +276,158 @@ class GlobalPlatformRoleTests(unittest.TestCase):
         tenant_ids = {entry["tenant_id"] for entry in payload["tenants"]}
         self.assertNotIn(str(self.platform_tenant.id), tenant_ids)
         self.assertIn(str(self.tenant_x.id), tenant_ids)
+
+
+    # ── 跨租户收口与解绑天花板（安全修复回归）────────────────────────────────
+
+    def _l3_of_tenant_x_plain_member_of_y(self) -> User:
+        """租户 X 的租户管理员，同时在租户 Y 只有普通成员身份（Y 内无任何角色）。"""
+        actor = self._user("l3-x")
+        membership_x = self._membership(actor, self.tenant_x)
+        self._membership(actor, self.tenant_y)
+        self.db.add(RoleBinding(membership_id=membership_x.id, role_id=self.l3_role.id))
+        self.db.commit()
+        return actor
+
+    def test_tenant_admin_scope_does_not_cross_tenants(self) -> None:
+        """租户 X 的管理员在 Y 只是普通成员：范围按目标租户内计算，对 Y 一律无管理权。"""
+        actor = self._l3_of_tenant_x_plain_member_of_y()
+        app_x = self._application(self.tenant_x, "appx")
+        app_y = self._application(self.tenant_y, "appy")
+        # 应用管理：X 内可读写，Y 内读写与创建入口全部拒绝。
+        self.assertTrue(AdminAccessGuard.has_application_admin_access(
+            actor, self.tenant_x.id, self.db, manage=True, application_id=app_x.id))
+        self.assertFalse(AdminAccessGuard.has_application_admin_access(
+            actor, self.tenant_y.id, self.db, manage=True, application_id=app_y.id))
+        self.assertFalse(AdminAccessGuard.has_application_admin_access(
+            actor, self.tenant_y.id, self.db, application_id=app_y.id))
+        self.assertFalse(AdminAccessGuard.has_application_admin_access(
+            actor, self.tenant_y.id, self.db, manage=True))
+        # 建人：Y 内 403 且不落库；X 内成功。
+        body = AdminUserCreate(tenant_ids=[self.tenant_y.id], email=f"y-{uuid4().hex[:8]}@example.com",
+                               display_name="Y 新人", initial_password="Passw0rd!12345")
+        with self.assertRaises(HTTPException) as denied:
+            create_user(body, self.request, actor=actor, db=self.db)
+        self.assertEqual(denied.exception.status_code, 403)
+        self.db.rollback()
+        self.assertIsNone(self.db.scalar(select(User).where(User.email == body.email)))
+        created = create_user(AdminUserCreate(
+            tenant_ids=[self.tenant_x.id], email=f"x-{uuid4().hex[:8]}@example.com",
+            display_name="X 新人", initial_password="Passw0rd!12345"), self.request, actor=actor, db=self.db)
+        self.assertTrue(created["id"])
+        # 用户目录与档案：只出「持 menu.users 的租户」内用户，Y 独有用户不可见（404）。
+        y_only = self._user("y-only")
+        self._membership(y_only, self.tenant_y)
+        self.db.commit()
+        emails = {row["email"] for row in list_users(actor=actor, db=self.db)}
+        self.assertIn(actor.email, emails)
+        self.assertNotIn(y_only.email, emails)
+        with self.assertRaises(HTTPException) as hidden:
+            get_user_profile(y_only.id, actor=actor, db=self.db)
+        self.assertEqual(hidden.exception.status_code, 404)
+
+    def _app_admin_of_tenant_x(self) -> tuple[User, Application]:
+        """租户 X 应用的管理员（L2 模板），返回该用户与其管理应用管理员模板角色。"""
+        application = self._application(self.tenant_x, "appx")
+        admin_role, _ = RoleProvisioning.provision_application_platform_roles(
+            self.db, self.tenant_x.id, application.id)
+        actor = self._user("l2")
+        membership = self._membership(actor, self.tenant_x)
+        self.db.add(RoleBinding(membership_id=membership.id, role_id=admin_role.id))
+        self.db.commit()
+        return actor, application
+
+    def test_app_admin_cannot_grant_management_node_to_application_role(self) -> None:
+        """应用管理员不能经平台单条挂权接口给本应用角色挂管理节点（提权链收口）。"""
+        actor, application = self._app_admin_of_tenant_x()
+        custom = Role(tenant_id=self.tenant_x.id, application_id=application.id, key="app.reader",
+                      name="应用读者", status="active", scope="app")
+        self.db.add(custom)
+        self.db.commit()
+        node = self.db.scalar(select(Permission).where(Permission.code == "button.users.manage"))
+        with self.assertRaises(HTTPException) as rejected:
+            grant_permission(custom.id, node.id, self.request, None, actor=actor, db=self.db)
+        self.assertEqual(rejected.exception.status_code, 422)
+        self.db.rollback()
+        self.assertIsNone(self.db.scalar(select(RolePermission).where(
+            RolePermission.role_id == custom.id, RolePermission.permission_id == node.id)))
+
+    def test_app_admin_cannot_unbind_or_clear_tenant_admin_roles(self) -> None:
+        """解绑/替换与任命对称：应用管理员不能摘掉或清空同租户管理员的角色。"""
+        actor, _ = self._app_admin_of_tenant_x()
+        admin = self._user("admin-x")
+        admin_membership = self._membership(admin, self.tenant_x)
+        self.db.add(RoleBinding(membership_id=admin_membership.id, role_id=self.l3_role.id))
+        self.db.commit()
+        with self.assertRaises(HTTPException) as unbind_denied:
+            unbind_role(RoleBindingCreate(user_id=admin.id, tenant_id=self.tenant_x.id, role_id=self.l3_role.id),
+                        self.request, actor=actor, db=self.db)
+        self.assertEqual(unbind_denied.exception.status_code, 403)
+        # 空列表替换 = 清空全部绑定，同样被天花板拦下。
+        with self.assertRaises(HTTPException) as clear_denied:
+            replace_user_role_bindings(admin.id, MembershipRoleBindingsUpdate(
+                tenant_id=self.tenant_x.id, role_ids=[]), self.request, actor=actor, db=self.db)
+        self.assertEqual(clear_denied.exception.status_code, 403)
+        self.db.rollback()
+        self.assertIsNotNone(self.db.scalar(select(RoleBinding).where(
+            RoleBinding.membership_id == admin_membership.id, RoleBinding.role_id == self.l3_role.id)))
+
+
+    # ── 成员关系直加 / 删除与用户详情按租户过滤 ──────────────────────────────
+
+    def test_membership_add_and_remove_endpoints(self) -> None:
+        """成员关系直加 / 恢复 / 删除接口（产品需求 §11-13）；逐租户判权，失败整体不落库。"""
+        from app.api.v1.admin.organizations import add_user_memberships, remove_user_membership
+        from app.schemas.organizations import MembershipJoinUpdate
+        actor = self._l3_of_tenant_x_plain_member_of_y()
+        member = self._user("member")
+        departed = self._membership(member, self.tenant_x)
+        departed.status = "departed"
+        self.db.commit()
+        # 同时申请 X 与 Y：actor 在 Y 无管理权 → 403，且 X 上的恢复也不落库。
+        with self.assertRaises(HTTPException) as denied:
+            add_user_memberships(member.id, MembershipJoinUpdate(tenant_ids=[self.tenant_x.id, self.tenant_y.id]),
+                                 self.request, actor=actor, db=self.db)
+        self.assertEqual(denied.exception.status_code, 403)
+        self.db.rollback()
+        self.db.refresh(departed)
+        self.assertEqual(departed.status, "departed")
+        # 只加 X：离职关系直接恢复为在职并提升成员版本，旧应用凭证不复活。
+        previous_version = departed.auth_version
+        result = add_user_memberships(member.id, MembershipJoinUpdate(tenant_ids=[self.tenant_x.id]),
+                                      self.request, actor=actor, db=self.db)
+        self.assertEqual(result["restored_tenant_ids"], [str(self.tenant_x.id)])
+        self.db.refresh(departed)
+        self.assertEqual(departed.status, "active")
+        self.assertGreaterEqual(departed.auth_version, (previous_version or 1) + 1)
+        # 删除：不能删自己的成员关系；删除他人后成员记录消失，可再次直加。
+        with self.assertRaises(HTTPException) as self_delete:
+            remove_user_membership(actor.id, self.tenant_x.id, self.request, actor=actor, db=self.db)
+        self.assertEqual(self_delete.exception.status_code, 400)
+        self.assertIsNone(remove_user_membership(member.id, self.tenant_x.id, self.request, actor=actor, db=self.db))
+        self.assertIsNone(self.db.scalar(select(TenantMembership).where(TenantMembership.user_id == member.id)))
+        created = add_user_memberships(member.id, MembershipJoinUpdate(tenant_ids=[self.tenant_x.id]),
+                                       self.request, actor=actor, db=self.db)
+        self.assertEqual(created["added_tenant_ids"], [str(self.tenant_x.id)])
+
+    def test_user_profile_only_exposes_tenants_where_actor_holds_code(self) -> None:
+        """用户详情按租户过滤：目标用户在其他租户的成员关系与角色不出档案。"""
+        actor = self._l3_of_tenant_x_plain_member_of_y()
+        target = self._user("target")
+        membership_x = self._membership(target, self.tenant_x)
+        membership_y = self._membership(target, self.tenant_y)
+        # X 上无角色；Y 上持一个应用角色（非平台类，不触发层级保护）。
+        app_y = self._application(self.tenant_y, "appy")
+        role_y = Role(tenant_id=self.tenant_y.id, application_id=app_y.id, key="appy.reader",
+                      name="Y 应用读者", status="active", scope="app")
+        self.db.add(role_y)
+        self.db.flush()
+        self.db.add(RoleBinding(membership_id=membership_y.id, role_id=role_y.id))
+        self.db.commit()
+        profile = get_user_profile(target.id, actor=actor, db=self.db)
+        self.assertEqual({item["tenant_id"] for item in profile["memberships"]}, {str(self.tenant_x.id)})
+        self.assertEqual(profile["role_bindings"], [])
+        self.assertTrue(membership_x.id and membership_y.id)
 
 
 if __name__ == "__main__":
