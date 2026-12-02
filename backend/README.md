@@ -2,9 +2,17 @@
 
 活文档：[产品需求](../docs/产品需求.md) · [应用对接](../docs/应用对接.md) · [部署与运维](../docs/部署与运维.md) · [项目启动](../docs/项目启动.md)。历史见 [CHANGELOG.md](../CHANGELOG.md)。
 
+**2026-12-02 安全与运维加固（任务 ID `HARDEN-20261202-01`）：** 跨租户越权三项收口（范围与管理面节点按目标租户内计算；单条挂权补校验；解绑 / 替换补天花板）；新增成员关系直加 / 删除接口；用户详情按租户过滤；Back-Channel 地址校验；模型凭据引用白名单；`docker-entrypoint.sh` 未配置 `APP_ENV` 时默认非开发。接口与判权 / 凭据约束见下文「当前 API」「鉴权、数据边界与事务」，验证与未运行项见根 CHANGELOG。
+
 **后续模型接入需求（未实现）：** 产品需求 §6.4.1 规划模型/部署/凭据版本、统一调用网关、共享原子预留与对账。现有模型目录、三级下发、`/internal/model-usage/*` 与默认关闭的 quota enforcement 不因该文档改变；真实 Provider、多实例和故障链路验收是启用强制额度的前提。
 
-腾讯云自动发布脚本仅在目标 IAM 库 revision 等于新镜像 Alembic head 时更新 API/Console，遇迁移退出并走备份授权门禁（见[部署与运维 §4.2](../docs/部署与运维.md)）。目标机已完成首次迁移至 `0010_model_test_usage`，`https://175.178.62.55/api/v1/ready` 与 OIDC discovery 已验收。
+腾讯云自动发布脚本仅在目标 IAM 库 revision 等于新镜像 Alembic head 时更新 API/Console，遇迁移退出并走备份授权门禁（见[部署与运维 §4.2](../docs/部署与运维.md)）。目标机已完成首次迁移至 `0010_model_test_usage`，`https://175.178.62.55/api/v1/ready` 与 OIDC discovery 已验收。生产 API 的 SMTP/provider 出口 DNS 由 `IAM_DNS_SERVER_1/2` 注入，可按目标主机覆盖。
+
+2026-11-26 生产 DeerFlow 的 8 个资源节点、`deerflow.user` 与 7 项资源授权已通过现有审计 API 创建；客户端密钥经轮换后 Gateway 无效账号请求返回 `401 invalid_credentials`。后端源码和 schema 未改，真实成员登录及资源下发验收未运行（见根 CHANGELOG）。
+
+2026-11-27 `POST /admin/users` 在应用绑定与应用初始角色并选时，现按 `(membership_id, role_id)` 去重本次待写绑定，避免 `app.member` 唯一键冲突；定向回归 6/6，通过后尚未发布到生产镜像。同日生产 API 增加专用 egress 网络，SMTP 域名解析及登录通过；源码未修改邮件发送逻辑。
+
+2026-12-01 上述去重修复随 `401aa8f` 发布到生产 API；运行容器内 `users.py` 与本地 SHA-256 一致，readiness 200，数据库仍为 `0010_model_test_usage`。生产真实建人请求尚未运行。
 
 应用自持供应商密钥、IAM 下发已发布公开调用配置的服务端契约见[改造方案](../docs/模型配置下发与应用直连-改造方案.md)（D0-D2 已实施，2026-11-19）：运行时发布/下架、`client_credentials` M2M 令牌、`GET /api/v1/authorization/model-runtime-config` 与应用级上报凭据已交付；业务契约见[应用对接 §9b](../docs/应用对接.md)。`my-models` 的现行字段不变（用户清单与外呼配置分离）。
 
@@ -26,10 +34,10 @@
 
 **2026-10-17 P312 授权批量判定端点：** 新增 `POST /api/v1/authorization/check-batch`——`AuthorizationCheckBatch` schema（`permission_codes` 1–32 个、去重校验）+ 逐码复用 `/check` 同一判定路径（抽出 `_public_decision` 共享响应逻辑，无批量旁路）；配套契约测试 `tests/test_authorization_check_batch.py` 6 例。前端管理台租户控制台改为单次批量调用（消除每 membership 5 路逐码请求）。验证：一次性容器契约测试 6/6；dev 容器运行时冒烟 401/200 且与单码 `/check` 输出逐字节一致；`vue-tsc`/Vite build 通过；`verify-local.ps1` 全量套件见 [CHANGELOG](../CHANGELOG.md) 2026-10-17 P312/P314。无 schema/迁移。
 
-**2026-10-16 P298 模型用量筛选：** `summary` 与 `events` 增加可选 `model_id`、`outcome`、`created_from`、`created_to`（UTC 自然日，结束日含当天；开始晚于结束返回 400）。待核对列表不变。无 schema/迁移。API 容器契约测试 6/6；开发库集成测试未跑。只读确认 current=head=0031、ready 200。币种和失败原因字段仍没有。详见[验收记录](../docs/验收记录.md)。
+**2026-10-16 P298 模型用量筛选：** `summary` 与 `events` 增加可选 `model_id`、`outcome`、`created_from`、`created_to`（UTC 自然日，结束日含当天；开始晚于结束返回 400）。待核对列表不变。无 schema/迁移。API 容器契约测试 6/6；开发库集成测试未跑。只读确认 current=head=0031、ready 200。币种和失败原因字段仍没有。详见[验收记录](../CHANGELOG.md)。
 
-**2026-10-15 P297 模型用量前端修复：** 本轮只修复前端 API 读取失败时把账目显示成空态的问题；后端契约、数据库、迁移未改，未运行后端测试。币种规则和失败原因字段仍待决策/设计；详见[验收记录](../docs/验收记录.md)。
-**2026-10-15 P296 模型用量契约走查：** 账目 API 目前仅支持租户和分页筛选，不返回失败原因；费用币种规则未体现在契约中。前端任一相关读取接口失败会掩盖所有区域的有效数据。本轮未改 API/schema/数据库、未运行测试或迁移；详见[验收记录](../docs/验收记录.md)。
+**2026-10-15 P297 模型用量前端修复：** 本轮只修复前端 API 读取失败时把账目显示成空态的问题；后端契约、数据库、迁移未改，未运行后端测试。币种规则和失败原因字段仍待决策/设计；详见[验收记录](../CHANGELOG.md)。
+**2026-10-15 P296 模型用量契约走查：** 账目 API 目前仅支持租户和分页筛选，不返回失败原因；费用币种规则未体现在契约中。前端任一相关读取接口失败会掩盖所有区域的有效数据。本轮未改 API/schema/数据库、未运行测试或迁移；详见[验收记录](../CHANGELOG.md)。
 **2026-10-15 P295 模型用量后端状态：** 本轮只改前端展示；后端/API/schema/migration、数据库均未变更，未运行后端测试。账目 API 仍无失败原因字段；当前没有目标 readiness/revision 证据。
 
 **2026-10-15 P294 模型用量契约复核：** 只读检查确认账目查询目前仅支持 tenant_id、limit、offset；响应包含 outcome 但没有失败原因字段，前端因此无法显示失败诊断。没有修改 API/schema/数据库，未运行后端测试或迁移。费用币种待产品确认。
@@ -345,8 +353,8 @@ AI 简历 Express 是首个接入服务：已显式绑定 IAM 的账户在简历
 
 - `GET /api/v1/health`：不依赖数据库的进程存活检查。
 - `GET /api/v1/ready`：PostgreSQL `SELECT 1` 就绪探针。
-- `POST /api/v1/auth/password-reset/request`、`POST /api/v1/auth/password-reset/complete`：SMTP 已配置时向已登记邮箱发送一次性重置链接；请求响应不泄露账号是否存在，按 HMAC 邮箱键节流；完成操作要求 12+ 位密码并递增认证版本，立即拒绝 IAM 在线管理/OIDC 请求中的旧令牌、撤销 IAM/OIDC 刷新凭证。业务产品自己的本地 Cookie/session 仍由产品负责失效；离线验签的 OIDC access token 在到期前仍可能被接受（开发 Compose 默认 30 分钟，生产 Compose 默认 10 分钟）。
-- `POST /api/v1/auth/register`、`POST /api/v1/auth/register/verify`：申请和兑换 6 位邮箱 OTP；前端第一屏和 API 第一请求都不接收或存储密码，验证邮箱后新用户设置 12+ 位密码，已存在全局身份的用户输入当前密码且原密码不变。重发验证码保留验证页已输入的密码。应用 client_id 由服务端解析，不能提交 tenant/role/admin 字段；账号、membership、角色、同意记录与会话在验码后同事务提交。仅全局开关、应用 `open` 策略及 `consumer` tenant 同时有效时开放。申请提交已展示的条款/隐私链接与版本并与当前发布主题校验；outbox 重试和验证码兑换再次校验，避免陈旧政策 challenge 完成注册；challenge 绑定当时的默认角色 ID，角色变化后旧申请会失效并要求重发。consent 按用户/应用/版本保留地址、版本、时间与来源，不覆盖历史。按 HMAC(email/app) 与可信来源 IP 冷却、限制错误次数；OTP HMAC 摘要，outbox 不保存 OTP 明文并可重试。重复邮箱和节流请求统一提示。全局开关与应用 policy 默认关闭。本地 DB 仍是 `0021`；隔离 PostgreSQL 从空库迁移至 `0024_tenant_registration_audience` 的完整套件 152/152 通过。
+- `POST /api/v1/auth/password-reset/request`、`POST /api/v1/auth/password-reset/complete`：SMTP 已配置时向已登记邮箱发送一次性重置链接；请求响应不泄露账号是否存在，按 HMAC 邮箱键节流；完成操作要求 8+ 位密码并递增认证版本，立即拒绝 IAM 在线管理/OIDC 请求中的旧令牌、撤销 IAM/OIDC 刷新凭证。业务产品自己的本地 Cookie/session 仍由产品负责失效；离线验签的 OIDC access token 在到期前仍可能被接受（开发 Compose 默认 30 分钟，生产 Compose 默认 10 分钟）。
+- `POST /api/v1/auth/register`、`POST /api/v1/auth/register/verify`：申请和兑换 6 位邮箱 OTP；前端第一屏和 API 第一请求都不接收或存储密码，验证邮箱后新用户设置 8+ 位密码，已存在全局身份的用户输入当前密码且原密码不变。重发验证码保留验证页已输入的密码。应用 client_id 由服务端解析，不能提交 tenant/role/admin 字段；账号、membership、角色、同意记录与会话在验码后同事务提交。仅全局开关、应用 `open` 策略及 `consumer` tenant 同时有效时开放。申请提交已展示的条款/隐私链接与版本并与当前发布主题校验；outbox 重试和验证码兑换再次校验，避免陈旧政策 challenge 完成注册；challenge 绑定当时的默认角色 ID，角色变化后旧申请会失效并要求重发。consent 按用户/应用/版本保留地址、版本、时间与来源，不覆盖历史。按 HMAC(email/app) 与可信来源 IP 冷却、限制错误次数；OTP HMAC 摘要，outbox 不保存 OTP 明文并可重试。重复邮箱和节流请求统一提示。全局开关与应用 policy 默认关闭。旧链阶段（2026-10-23 绿场重建前）隔离 PostgreSQL 从空库迁移至 `0024_tenant_registration_audience` 的完整套件 152/152 通过；该链已被现行 `0001`–`0010`（head `0010_model_test_usage`）取代。
 - `POST /api/v1/auth/login`、`GET /api/v1/auth/me`、`POST /api/v1/auth/refresh`、`POST /api/v1/auth/logout`：短期访问令牌与服务端可撤销刷新会话；登出会撤销当前 management access JWT。刷新 Cookie 为 HttpOnly、SameSite=Lax，路径限定 `/api/v1` 供 OIDC authorize 读取；其他普通 API 仍要求 Bearer。非开发环境需 HTTPS 并设置 Secure。
 - `/api/v1/admin/*`：平台管理员保护的租户、应用、用户、角色、权限、主题、审计和概览 API；应用与角色只可编辑名称/说明，租户/应用归属、OAuth 客户端与角色标识配置固定。`POST /api/v1/admin/roles/{role_id}/clone` 原子创建角色副本，默认不复制授权；请求可显式选择复制当前活动权限/资源授权及对应数据范围。租户、应用范围和禁用状态沿用源角色；直接成员及用户组角色绑定不复制，审计与复制事务一致。
 - `/api/v1/admin/groups*`：平台管理员管理租户组、组成员和组角色；同租户校验由 API 与复合外键双重约束，组启停即时影响角色继承。
@@ -379,6 +387,8 @@ AI 简历 Express 是首个接入服务：已显式绑定 IAM 的账户在简历
 - `GET/POST/PATCH /api/v1/admin/organizations`：按租户维护组织父子关系和启停；父节点、成员组织关系有数据库复合外键确保同租户。列表响应含 `parent_id`（组织工作台前端拼层级树用，旧字段 `parent_name` 保留）。
 - `GET /api/v1/admin/organizations/{id}/members`：列出直接挂接该组织的成员（含 `is_primary` 与成员/账号状态，支持 `q` 关键词搜索，不递归子组织）；供组织工作台「成员」Tab 使用，组织归属变更仍走 `/users/{id}/organizations`。
 - `/api/v1/admin/users/{id}/organizations`：读取或替换指定租户成员的多组织归属，可指定唯一主组织；只允许选择启用组织。
+- `POST /api/v1/admin/users/{user_id}/memberships`：body `{"tenant_ids": [...]}`；管理员直加租户，disabled / departed 关系直接恢复为 active 并提升成员版本；逐租户按 `button.org.manage` 判权，任一租户失败则整体不落库，成功返回 201 与 `added_tenant_ids` / `restored_tenant_ids`。
+- `DELETE /api/v1/admin/users/{user_id}/memberships/{tenant_id}`：撤销该租户应用会话后移除成员记录与角色 / 用户组 / 组织归属；不能删除自己的成员关系，成功返回 204。
 - `/api/v1/admin/roles/{id}/data-scopes`：为角色已拥有的单项权限配置 `tenant`、`self`、`organization`、`organization_tree` 或 `selected_organizations` 策略。
 - 租户委派 API 位于 `/api/v1/tenant-admin/*`，组织/成员归属/角色数据范围复用 `admin/organizations.py`，OAuth 应用管理复用 `admin/applications.py`。应用权限 `app.read/manage/secret.rotate` 仍由角色显式授予。源码迁移 0017–0021 已于 2026-10-09 应用到本地开发库；这些迁移不自动授予权限。真实租户登录态浏览器验收待完成。
 - `/api/v1/authorization/check` 请求 `include_data_scope=true` 时先执行 RBAC，再返回机器可读 `data_scope.mode=any_of` 条件；范围策略缺失或解析后没有有效条件则默认拒绝。所有子句都带 `tenant_id`；本人条件额外匹配 `owner_user_id`，组织条件额外匹配 `organization_id`。Python/TypeScript SDK 还要求每次数据范围请求携带来自本地可信 session 的 user subject 并校验本人条件一致；该 subject 不传输到 IAM。业务服务必须把租户条件 AND 到每条 OR 子句中，不能只采信 UI 或在结果页隐藏数据。
@@ -418,21 +428,22 @@ API Docker 镜像由 `requirements.lock` 固定 Python 包版本，并在镜像�
 
 仓库根目录的 `compose.yaml` 编排 PostgreSQL、API 和 Vue 控制台。将根目录 `.env.compose.example` 复制为 `.env` 并替换全部占位密钥，然后从仓库根目录运行 `docker compose up -d console`。普通开发启动只启动服务，不执行迁移或管理员引导；console 依赖 API 进程启动即可提供前端和诊断界面。确认迁移差异并获准后，使用 `docker compose --profile migrate run --rm migrate` 执行迁移；仅首次初始化且迁移完成后，使用 `docker compose --profile bootstrap run --rm bootstrap-admin` 创建管理员。生产仍由独立发布 migration job 管理。
 
-生产部署使用根目录 `compose.production.yaml`：one-shot `migrate` 服务负责 schema 升级；API 关闭启动迁移和管理员引导，校验挂载的 RSA key 后以多 worker、无 reload 模式启动。非开发配置启动时拒绝缺失/非 PostgreSQL psycopg 数据库、弱 JWT 密钥、管理员 allow-list 或非 HTTPS OIDC/控制台地址；entrypoint 在非开发环境默认不迁移/引导管理员。生产 API 与静态管理台镜像已构建，生产 Compose 示例通过静态解析，静态 console 的健康端点和 SPA 根页已 smoke check；生产服务尚未使用真实 DNS/TLS/密钥启动。部署顺序、密钥挂载和外部备份责任见 [运维手册](../docs/部署与运维.md)。
+生产部署使用根目录 `compose.production.yaml`：one-shot `migrate` 服务负责 schema 升级；API 关闭启动迁移和管理员引导，校验挂载的 RSA key 后以多 worker、无 reload 模式启动。非开发配置启动时拒绝缺失/非 PostgreSQL psycopg 数据库、弱 JWT 密钥、管理员 allow-list 或非 HTTPS OIDC/控制台地址；entrypoint 在非开发环境默认不迁移/引导管理员；`APP_ENV` 未显式配置时同样按非开发处理，不再自动迁移和引导（2026-12-02）。生产 API 与静态管理台镜像已构建，生产 Compose 示例通过静态解析，静态 console 的健康端点和 SPA 根页已 smoke check；生产服务尚未使用真实 DNS/TLS/密钥启动。部署顺序、密钥挂载和外部备份责任见 [运维手册](../docs/部署与运维.md)。
 
 ## 鉴权、数据边界与事务
 
 - 平台管理接口由 `platform_admin` 依赖保护；当前平台管理员来自 `BOOTSTRAP_ADMIN_EMAIL` 配置，浏览器不能通过提交角色名提权。
 - 租户上下文必须匹配数据库中当前用户有效的 `TenantMembership`。角色绑定时强制检查成员和角色属于同一租户；应用角色需对应同租户应用。
+- 落到具体租户的判权必须用 `PermissionEnforcer.ensure_scope_in_tenant` / `list_actor_code_tenant_ids` / `ensure_role_appointment_ceiling` / `ensure_role_removal_ceiling`，按目标租户内的成员身份计算；不要再用跨租户的 `scope_at_least` / `ensure_scope`（2026-12-02，见根 CHANGELOG `HARDEN-20261202-01`）。
 - RBAC 采用 `RoleBinding → Role → RolePermission → Permission`。授权检查匹配权限编码及资源 ID，未匹配一律拒绝。前端的可见性不构成授权。
 - 用户组请求契约位于 `app/schemas/groups.py`，路由位于 `app/api/v1/admin/groups.py`，表结构位于 `app/models/groups.py`。用户组通过 `UserGroupMembership` 加入租户成员、通过 `UserGroupRole` 继承同租户角色；授权服务合并直接角色与活动组角色，组停用后不再授予继承权限，组配置保留。最近一次本地开发 PostgreSQL revision `0010_tenant_user_groups`、61 项后端 unittest、API readiness 与匿名 401 快照日期为 2026-09-29。2026-09-30 再次验证本地 API `8011` readiness，以及匿名访问概览、租户、应用、用户、用户组、组织、模型、审计列表全部返回 401；本轮未能连接测试运行环境或重验数据库 revision/完整 unittest。已登录管理员浏览器操作和生产迁移仍需单独验收。
 - 模型目录路由位于 `app/api/v1/admin/models.py`，模型目录与内部用量/配额契约位于 `app/schemas/models.py`；内部 `/api/v1/internal/model-usage/*` 路由保持独立。模型端点继续只接受 HTTPS 或开发 localhost，供应商凭证只保存 Secret Manager 引用。
 - 组织树、成员目录/归属与角色数据范围处理器位于 `app/api/v1/admin/organizations.py`，请求契约位于 `app/schemas/organizations.py`；平台管理路径保持 `/admin/*`，委派租户管理入口由 `app/api/v1/tenant_admin/` 包暴露 `/tenant-admin/*` 并使用 `app/services/admin_authorization.py` 执行租户级 RBAC。两条路由复用相同数据校验与写入审计事务。
 - 管理修改和审计事件在相同数据库事务提交；审计摘要不得记录口令、JWT、客户端秘密或供应商密钥。
 - 登录主题只接收白名单 JSON 字段、十六进制颜色以及 HTTPS/站内资源地址；不执行 HTML、脚本或任意 CSS。
-- 模型目录只存供应方、模型名、能力、RPM/TPM 限额元数据和 `vault://`/`secret://` 外部凭证引用。平台管理员可用 `PATCH /api/v1/admin/models/{id}` 更新非身份字段（含 RPM/TPM）；tenant/key 不属于 PATCH 契约。API 响应与审计摘要均不返回/记录凭证引用原文。当前没有 Secret Manager 读取或模型代理调用；配额限额仅在显式启用服务端开关时由 reserve API 强制。
+- 模型目录只存供应方、模型名、能力、RPM/TPM 限额元数据和 `vault://`/`secret://` 外部凭证引用；`secret://env/<变量名>` 的变量名只接受 `*_API_KEY` / `*_API_TOKEN` 命名，写入与解析两处校验。平台管理员可用 `PATCH /api/v1/admin/models/{id}` 更新非身份字段（含 RPM/TPM）；tenant/key 不属于 PATCH 契约。API 响应与审计摘要均不返回/记录凭证引用原文。当前没有 Secret Manager 读取或模型代理调用；配额限额仅在显式启用服务端开关时由 reserve API 强制。
 - 用量账本 (`0005_model_usage_events`) 只允许共享密钥保护的受信模型网关上报；如 `MODEL_USAGE_API_KEY` 未配置或短于 32 字符，接口关闭并返回 503。该 key 是 gateway 到 IAM 的服务凭证，必须部署到网关服务端 Secret Manager，绝不能放 SPA。日常上报密钥当前为静态共享值，尚无多网关身份、签名轮换或细粒度服务账户。
-- Alembic `0008_model_usage_reservations` 提供预留表，新增 `0031_model_usage_reconciliation` 扩展释放状态与管理员核对来源/接口。`MODEL_QUOTA_ENFORCEMENT_ENABLED` 默认 `false` 只关闭限额拒绝，不关闭调用预留持久化。10 分钟后仍未结算的行进入管理员核对；它们不会自动按上限收费或释放，并会一直占用保守 TPM 额度，直至管理员结算或在确认未调用 Provider 后释放。历史账本/预留保留周期和归档策略仍需设计。开发库目前仍为 `0021`，`0031` 未应用。
+- 预留表 `model_usage_reservations`（含 released 状态）与用量事件的 `admin_reconciliation` 来源由现行链基线 `0001_greenfield_iam` 建立（旧链 `0008_model_usage_reservations`、`0031_model_usage_reconciliation` 已随 2026-10-23 绿场重建移除）；管理员核对接口为 `/admin/model-usage/reviews`。`MODEL_QUOTA_ENFORCEMENT_ENABLED` 默认 `false` 只关闭限额拒绝，不关闭调用预留持久化。10 分钟后仍未结算的行进入管理员核对；它们不会自动按上限收费或释放，并会一直占用保守 TPM 额度，直至管理员结算或在确认未调用 Provider 后释放。历史账本/预留保留周期和归档策略仍需设计。开发库与生产库最近记录均为 `0010_model_test_usage`（根 CHANGELOG 2026-11-20 / 2026-12-01）。
 - 开发 Compose 的普通 API 启动显式设置 `IAM_RUN_MIGRATIONS=false`、`IAM_BOOTSTRAP_ADMIN=false`；Alembic 仅由 `migrate` profile 执行，首次管理员创建仅由 `bootstrap` profile 执行。生产 API 也关闭启动迁移，由独立 `migrate` 作业执行。升级前数据库备份、隔离恢复和私钥/JWT 密钥保管见 [运维手册](../docs/部署与运维.md)。
 - 口令仅保存 Argon2 哈希；JWT 密钥必须至少 32 字符。刷新会话在 PostgreSQL 中只存 SHA-256 摘要、可撤销且具有固定绝对过期时间；每次续期会在行锁事务中轮换 token，重复使用旧 token 将被拒绝。管理台客户端通过共享续期 Promise 与浏览器 Web Locks 协调并发请求，服务端仍以行锁保证单次消费。登出撤销当前浏览器刷新会话及本次管理 access JWT；前端在支持 `BroadcastChannel` 的浏览器同步清除其他标签页的 token，但已复制的其他离线 JWT 在服务端到期前仍可用。管理及 OIDC access JWT 均含随机 `jti`；数据库只保存 `jti` 的 SHA-256 摘要和到期时间。OAuth revoke 支持撤销本客户端 refresh 或 access token。新撤销写入时会顺带删除已过期的黑名单行；过期前的签名与状态仍须在线检查。
 
@@ -447,7 +458,7 @@ API Docker 镜像由 `requirements.lock` 固定 Python 包版本，并在镜像�
 
 ## 关键未完成边界
 
-源码 Alembic 迁移链已新增 `0011_password_reset_sessions`；2026-10-03 的只读 Alembic 查询确认本地开发库为 `0016_permission_status`；`0011` 已应用。生产环境仍需独立核实迁移版本。迁移为用户、管理刷新会话及 OIDC 一次性凭证增加 `auth_version`，并增加密码重置 token 与节流表。`0009_access_token_revocations` 的管理登出和 OAuth revoke 即时 access JWT 撤销链路继续生效。配额 API 已实现但执行开关默认关闭；本地无真实业务网关接入。
+密码重置 token 与节流表、用户 / 管理刷新会话及 OIDC 一次性凭证的 `auth_version`、access JWT 撤销表 `revoked_access_tokens` 均由现行链基线 `0001_greenfield_iam` 建立（旧链 `0011_password_reset_sessions`、`0009_access_token_revocations` 已随 2026-10-23 绿场重建移除；2026-10-03 的只读查询曾确认当时本地开发库为 `0016_permission_status`）。生产环境仍需独立核实迁移版本。管理登出和 OAuth revoke 的即时 access JWT 撤销链路继续生效。配额 API 已实现但执行开关默认关闭；本地无真实业务网关接入。
 
 密码重置续审对 `backend/app` 和 `backend/tests` 的 70 个 Python 文件执行只读 AST 语法解析，通过；当前 API OpenAPI 已公布 request/complete 两个找回路由，未调用会发送邮件或变更账号状态的 POST。没有运行 unittest、DB migration 或 SMTP 投递，也未确认当前运行数据库头。账号找回链路仍需在启用邮件配置后进行 PostgreSQL 与 SMTP 集成验收。
 
@@ -461,7 +472,7 @@ API Docker 镜像由 `requirements.lock` 固定 Python 包版本，并在镜像�
 
 OIDC 登录只建立可信用户身份，不会自动保护业务数据。业务服务必须在服务端校验主体、调用授权检查，并把含 `tenant_id` 的 `data_scope.any_of` 条件编译到 SQL 后执行；向量检索需实现等价过滤，具体接入差异和验收要求见 [业务系统接入计划](../docs/技术架构与接入.md)。
 
-UI 浏览器检查状态见 [UI 走查记录](../docs/验收记录.md)；登录入口基础布局曾完成桌面/手机截图检查，后续新增的 readiness 提示和手动重查按钮还需截图验收，已登录功能页仍需本地管理员会话。2026-09-30 当前 API readiness 返回 `ok`；migration revision 与完整后端套件未确认，本轮未执行迁移或生产部署。SDK PostgreSQL 谓词编译器、映射要求与测试状态见本文上方和 [变更日志](../CHANGELOG.md)。真实域名/密钥部署、浏览器逐页视觉验收、业务查询行过滤和外部网关互操作仍未完成。
+UI 浏览器检查状态见 [UI 走查记录](../CHANGELOG.md)；登录入口基础布局曾完成桌面/手机截图检查，后续新增的 readiness 提示和手动重查按钮还需截图验收，已登录功能页仍需本地管理员会话。2026-09-30 当前 API readiness 返回 `ok`；migration revision 与完整后端套件未确认，本轮未执行迁移或生产部署。SDK PostgreSQL 谓词编译器、映射要求与测试状态见本文上方和 [变更日志](../CHANGELOG.md)。真实域名/密钥部署、浏览器逐页视觉验收、业务查询行过滤和外部网关互操作仍未完成。
 
 新增复杂后端逻辑时说明数据来源、校验顺序、拒绝条件、事务边界和安全原因。身份、租户、授权和令牌代码必须解释哪些数据来自服务端可信记录及为何拒绝越权输入；避免只逐行翻译简单赋值。
 
@@ -515,7 +526,7 @@ DeerFlow 是当前唯一活跃试点。AI Resume 和 Knowledge Base 的 IAM/OIDC
 
 ### 2026-10-09 · 租户目录 500 修复
 
-后续浏览器复核将此前的管理台 500 定位到 `GET /api/v1/admin/tenants`：路由引用了但未导入 SQLAlchemy `func` 和 `TenantMembership`。已补齐导入，运行中的 API 热重载后租户目录返回 1 个租户、2 个成员；模型管理页不再出现此前的请求失败提示。改动不涉及数据库、迁移或 API 契约。当前宿主没有可用 Python 解释器，尚未做 Python AST/测试验证；详见 [UI 走查记录](../docs/验收记录.md)。
+后续浏览器复核将此前的管理台 500 定位到 `GET /api/v1/admin/tenants`：路由引用了但未导入 SQLAlchemy `func` 和 `TenantMembership`。已补齐导入，运行中的 API 热重载后租户目录返回 1 个租户、2 个成员；模型管理页不再出现此前的请求失败提示。改动不涉及数据库、迁移或 API 契约。当前宿主没有可用 Python 解释器，尚未做 Python AST/测试验证；详见 [UI 走查记录](../CHANGELOG.md)。
 
 ### 2026-10-09 · 后端验证器状态
 
@@ -545,7 +556,7 @@ Python API、数据库 schema 和权限行为本轮未改变。`deploy/validate-
 
 ### 2026-10-09 · 窄屏 UI 走查同步
 
-本轮修复限于 Vue 表格布局与数值属性绑定，没有修改 Python API、OpenAPI 契约、数据库模型、迁移或鉴权行为。前端 `npm run build`（含 Vue 类型检查）通过；本轮没有重跑后端测试。平台管理员窄屏实机检查范围和待验收项见 [UI 走查记录](../docs/验收记录.md)。
+本轮修复限于 Vue 表格布局与数值属性绑定，没有修改 Python API、OpenAPI 契约、数据库模型、迁移或鉴权行为。前端 `npm run build`（含 Vue 类型检查）通过；本轮没有重跑后端测试。平台管理员窄屏实机检查范围和待验收项见 [UI 走查记录](../CHANGELOG.md)。
 
 ### 2026-10-09 · DeerFlow OIDC 接入安全状态（较早快照）
 

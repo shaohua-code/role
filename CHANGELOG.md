@@ -1,4 +1,72 @@
-#﻿##﻿# 变更日志
+# 变更日志
+
+## 2026-12-02 全项目安全与运维加固（任务 ID：HARDEN-20261202-01）
+
+范围：P0 越权、P1 安全与契约缺陷、P2 健壮性与运维缺口的集中修复。未执行数据库迁移、未连接生产主机、未提交或推送。
+
+- **P0 跨租户越权（守卫层）：** `services/rbac_guards.py` 新增 `scope_at_least_in_tenant` / `ensure_scope_in_tenant` / `list_actor_code_tenant_ids`，租户级范围与管理面节点一律按目标租户内的成员身份计算。此前租户 A 的管理员只要在租户 B 有任意成员身份，就能管理 B 的应用、在 B 建人和绑角色。收口点：`has_application_admin_access`、`create_user`、`list_users`、角色绑定 / 解绑 / 替换、应用角色任命。
+- **P0 单条挂权提权：** `PUT /admin/roles/{id}/permissions/{pid}` 此前对应用角色跳过全部校验，应用管理员可给本应用角色挂管理节点再绑给自己。现在与批量替换同口径：应用角色禁止挂平台权限，平台角色校验节点范围下限与操作者可授节点。
+- **P0 解绑 / 替换无天花板：** 新增 `ensure_role_removal_ceiling`；`DELETE /admin/role-bindings` 与 `PUT /admin/users/{id}/role-bindings` 对被移除的角色逐个校验（含 `role_ids=[]` 清空）。用户组挂角色与邀请重发复用 `ensure_role_appointment_ceiling`。
+- **P1 成员关系接口缺失：** 新增 `POST /admin/users/{id}/memberships`（直加租户，disabled / departed 关系直接恢复并提升成员版本）与 `DELETE /admin/users/{id}/memberships/{tenant_id}`（撤销该租户应用会话后移除成员记录与授权，不能删自己）。此前前端「加入租户 / 重新加入 / 删除」三个按钮调用的是不存在的接口（产品需求 §11-13）。
+- **P1 用户详情跨租户泄露：** 非超管只返回其持 `menu.users` 的租户内的成员关系、角色、有效权限与应用会话。
+- **P1 Back-Channel Logout SSRF：** 地址写入与每次投递前都校验目标，非开发环境只放行全局可路由地址，投递不跟随重定向。
+- **P1 模型凭据引用：** `secret://env/` 只接受 `*_API_KEY` / `*_API_TOKEN` 命名的变量并排除 `MODEL_USAGE_API_KEY`，写入与解析两处校验；此前可指向 `JWT_SECRET`、数据库连接串等任意变量并随请求外发。
+- **P1 前端会话：** 认证端点（登录 / 注册 / 续期）的 401 不再清令牌和广播登出；会话失效与无权访问统一经 `resetConsoleState` 清空共享字典与已访问页面缓存；`iam:unauthorized` 监听可在卸载时移除。
+- **P1 仓库卫生：** `backups/`（11 个含口令哈希与个人数据的数据库备份）、`dist-release/`（105 MB 镜像包，超过 GitHub 单文件上限）、`.trae/`（31 个 IDE 会话文件）已移出 git 索引并加入 `.gitignore`，工作区文件保留。**这些文件仍在公开仓库的历史提交中，需要另行清理历史。**
+- **P2 后端：** 5 处读-改-写补 `with_for_update`（组织编辑、角色编辑 / 启停、应用信任、租户启停）；`docker-entrypoint.sh` 未显式配置 `APP_ENV` 时默认非开发，不再自动迁移和引导；`requirements.lock` 补 `certifi`。
+- **P2 前端：** 4 处列表加请求序号防旧响应覆盖；卸载时清理定时器、剪贴板调用捕获 rejection；流式回答按消息记忆化渲染；antd 不再整包进入首屏（首屏 JS 1,385,959 B → 717,313 B）。
+- **P2 部署：** CI 新增 verify（后端单测、前端 lint 与类型检查）并作为 deploy 前置；生产 Compose 加日志轮转（10m × 3）与内存 / CPU / 进程数限制、主题素材上传卷、migrate 与 bootstrap-admin 以 10001 运行；Console 改用非特权 Nginx（uid 101，监听 8080）；后端镜像预建上传目录；新增 `deploy/backup-postgres.sh`（Ubuntu 可用）与 `backend/.dockerignore`、`.gitattributes`；宿主 Nginx 站点日志脱敏。
+- **验证（已运行）：** 后端 `unittest discover` 432 个 0 失败、49 个需 PostgreSQL 的用例跳过（本机 Python 3.14 与镜像内 3.12 各跑一遍）；新增回归 10 个，覆盖三项 P0、成员关系接口、详情过滤、SSRF 目标校验与凭据白名单。前端 `vue-tsc --noEmit` 与 ESLint（改动文件，`--max-warnings 0`）通过。后端与 Console 生产镜像本机构建成功；Console 非特权容器冒烟 `/healthz` 204、`/` 200；`docker compose … config --quiet` 通过；两个 shell 脚本 `bash -n` 通过。
+- **未运行：** 越权的运行时复现（以读代码与单元测试确认）；真实浏览器多标签页与跨账号走查；PostgreSQL 隔离套件与行锁的并发验证；CI 在 GitHub 上的实际执行；新镜像在生产的发布与验收；`backup-postgres.sh` 与宿主 Nginx 新配置在服务器上的实跑。
+- **需要人工跟进：** 清理公开仓库中的备份文件历史并强推（需明确授权），同时更换管理员密码；生产代码 `401aa8f` 与本次修改尚未推送；自签 IP 证书有效期 365 天且无续期流程。
+
+## 2026-12-01 同步本地 IAM 运行代码到生产（任务 ID：DEPLOY-20261201-01）
+
+- **源码与发布：** 将 `backend/app/api/v1/admin/users.py` 的应用成员绑定去重、生产 Compose 的 DNS 与 `iam-egress` 配置及对应测试组成提交 `401aa8f4c8763e16a60b51d50748a110e92b8006`；本地构建 API/Console 同 SHA 镜像并经 `/opt/iam/bin/receive-release.sh` 发布。发布脚本先确认新镜像迁移 head 与生产库 revision 都为 `0010_model_test_usage`，仅重建 API/Console，未运行 migration/bootstrap。生产原镜像和发布目录保留供回退。
+- **隔离验证：** `tests.test_global_platform_roles` 6/6 通过；前端 `npm run build`（含 Vue 类型检查）通过；生产 Compose `config --quiet` 通过；新 API 镜像的 Alembic head 为 `0010_model_test_usage`。
+- **目标环境验收：** `current-tag` 与 API/Console 运行镜像均为 `401aa8f4c8763e16a60b51d50748a110e92b8006`，两容器 Healthy；生产容器内 `users.py` 与本地 SHA-256 一致；公网 Console 和 `/api/v1/ready` 均返回 200（后者为 JSON）；生产数据库 revision 仍为 `0010_model_test_usage`；API 容器 SMTP 域名解析和登录通过，`iam-app` 仍为内部网络，`iam-egress` 为出站网络。**未运行：** 生产创建真实用户及浏览器内新建用户交互验收；不把隔离测试或健康检查写成此工作流已端到端通过。
+
+## 2026-11-27 清理两仓库无用文件（任务 ID：CLEAN-20261127-01）
+
+- **role 仓库：** 删除 `dist-release/` 下三件一次性残留（`.tmp-images.tar803942463` 100 MB 临时包、`images.tar` 100 MB 未压缩中间包、本地一次性 `compress.py`），暂存区同步为仅保留发布实际使用的 `images.tar.gz` 与 `source.tar.gz`（`.github/workflows/iam-tencent-deploy.yml` 与 `deploy/*.sh` 只消费这两个文件）；删除未被跟踪的 `backend/.pytest_cache/` 与空目录 `.screenshots/.tmp`。源码、文档、备份与 `dist-release/images.tar.gz`、`source.tar.gz` 未改动。
+- **deer-flow 仓库：** 删除经全量 import 图核对确认零引用的 15 个文件：`components/ai-elements/` 下 `canvas`、`checkpoint`、`connection`、`controls`、`edge`、`image`、`node`、`panel`、`plan`、`toolbar`，`components/ui/` 下 `aurora-text`、`number-ticker`、`terminal`、`flickering-grid`，以及 `core/utils/json.ts`（`tryParseJSON` 无调用方）；同步删除 `tests/unit/app/auth/setup-page.dom.test.tsx` 中已对不上任何 import 的 `@/components/ui/flickering-grid` 死 mock。另删除构建/运行时残留：`frontend/tsconfig*.tsbuildinfo`、`.extensions_config.json.lock`、`backend/.deer-flow/*.hardening.lock`（5 个）。保留 `components/ui/confetti-button.tsx`、`shine-border.tsx`（分别被 `input-box.tsx`、`subtask-card.tsx` 使用）。**未删除：** `backend/.deer-flow/skills_view.broken/`（104 个文件，文件系统拒绝访问，改造进度文档已记为待管理员权限删除）与空目录 `temp/`、`logs/`、`backend/.t/`（删除被拒，均已被 `.gitignore` 覆盖，不影响构建）。
+- **验证：** deer-flow `npx tsc --noEmit` 仅剩 2 条本次之前已存在的报错——`markdown-content.tsx` 与对应单测引用的 `use-smooth-streaming-content` 在工作区尚不存在（属用户未提交改动，本次未新建或修改该模块）；删除后未新增任何缺模块错误。`npx rstest run tests/unit/app/auth/setup-page.dom.test.tsx` 3/3 通过。role 侧只删除构建产物与缓存，未改动源码，未运行后端/前端测试。**未运行：** deer-flow 前端全量单测与 eslint。
+
+## 2026-11-27 修复生产 IAM 密码重置邮件出站（任务 ID：DEPLOY-20261127-01）
+
+- **根因：** 用户截图的统一“发送成功”文案不能证明投递。生产审计在 14:11:40（北京时间）记录 `auth.password_reset.delivery_failed`，异常类型 `gaierror`；生产 API 只连 `internal: true` 的 `iam-app` 网络，没有外网出口，容器 DNS 与 SMTP TCP 均不可达，宿主机可达。单独配置 DNS 无法打通内部网络。
+- **目标环境修复：** 在生产发布目录的 Compose 为 API 增加专用非内部 `iam-egress` 网络，保留 PostgreSQL 仅在内部 `iam-app`；同时为 API 配置可覆盖的 DNS 服务器。两次改动前均保存同目录备份。用当前镜像标签、`--no-build --no-deps --force-recreate --wait api` 单独重建 API；未启动 migrate/bootstrap，数据库 revision 保持 `0010_model_test_usage`。根目录生产 Compose 同步 egress 网络定义，下一次发布可保留此修复。
+- **验证：** 生产 Compose `config --quiet`、API Healthy、容器解析 SMTP 域名及 SMTP 登录均通过。按用户已发起的重置请求重新向同一账号触发一次发送：接口 200，14:39:59（北京时间）审计有 `auth.password_reset.request accepted` 且无新增 `delivery_failed`，账号有 1 个未消费有效令牌。收件箱最终到达**未验证**，邮件服务接受发送不等于收件箱投递成功。
+
+## 2026-11-27 修复创建用户时重复绑定应用成员（任务 ID：FIX-20261127-01）
+
+- **原因：** 在管理台新建用户时，同时选择应用和该应用的自定义初始角色，`create_user` 的两条路径都写同一 `(membership_id, app.member role_id)`；数据库唯一约束 `uq_membership_role` 触发通用 409“记录冲突”。截图所示目标邮箱在生产 `users` 表中为 0 行，因此这次失败没有创建该用户。
+- **源码修复：** 在本次创建事务内按成员和角色去重待写的绑定；新增回归覆盖“同时选应用与自定义应用初始角色”，确认 `app.member` 和自定义角色各写一次。没有修改生产 API 镜像或数据库；生产暂可先不选择初始角色创建用户，再单独绑定角色。
+- **验证：** `tests.test_global_platform_roles` 6/6 通过，`git diff --check` 通过。**未运行：** 生产新建用户重试与新镜像发布验收。
+
+## 2026-11-26 修复 DeerFlow 生产 IAM 令牌库密钥（任务 ID：DEPLOY-20261126-05）
+
+- **现象与根因：** 生产 Gateway 最近真实登录请求返回 502，日志为 `Failed to prepare IAM token vault for password login`；请求已通过 IAM 凭据认证及本地账号关联。容器中的 `DEERFLOW_IAM_TOKEN_ENCRYPTION_KEY` 虽是合法 Base64，却解码为 48 字节；令牌库要求严格的 32 字节。只读确认 `iam_oidc_token_vault` 当前 0 行。
+- **目标环境修复：** 在服务器生成新的随机 32 字节密钥并以标准 Base64 写入 `/srv/flowdesk/.env`，旧环境文件保存于服务器 root 专用备份目录；环境文件保持 `0600`。仅重建 Gateway，未改 IAM/DeerFlow 源码、应用角色、数据库 schema 或客户端密钥。
+- **验证：** Gateway Healthy 且 `/health/ready` 返回数据库与 checkpointer 均 ok；在新容器内调用 `IamTokenVaultCipher.from_environment()` 成功。**未运行：** 真实账号登录及菜单/按钮页面验收。用户提供的登录命令含密码和 Cookie，并使用公网 HTTP，本次未重放；该密码需通过 HTTPS IAM 管理入口更换，公网 `:8080` 配置 HTTPS 前勿再提交真实凭据。
+
+## 2026-11-26 同步 DeerFlow 生产 IAM 配置（任务 ID：DEPLOY-20261126-04）
+
+- **目标环境配置：** 按开发库当前启用的范围，经 IAM 管理 API 为生产 `deerflow` 应用创建 6 个菜单、2 个按钮及 `deerflow.user` 应用角色（active、scope `app`），授予除 `deerflow.agents` 外的 7 个资源节点，并给生产现有成员 `hhh@163.com` 绑定该角色。未同步开发库测试角色、用户和 216 个业务权限码；生产 DeerFlow 业务码仍为 0。生产应用原有回调地址、trusted、公开注册状态保持不变，未执行数据库迁移。
+- **登录修复：** 通过 IAM 管理 API 轮换生产 DeerFlow 客户端密钥，仅在服务器内存中接收明文；将生产应用 UUID 和新密钥写入 `/srv/flowdesk/.env`，文件权限收紧为 `0600`，随后仅重建 Gateway。旧环境文件保存于服务器 root 专用备份目录。未复制开发密钥，也未将新密钥写入仓库或聊天。
+- **备份与验证：** 配置写入前导出生产 IAM custom-format dump，`pg_restore --list` 通过；为加密归档在生产主机安装 `age 1.1.1`，加密副本保存于 `D:\secure-backups\iam-production\iam-before-deerflow-config-20261126T070950Z.dump.age`，传输暂存副本已删除。加密文件 SHA-256 为 `300b9ea4…23d23`，解密后与原始归档 SHA-256 `8a4e48f9…28efde` 一致。生产库只读复核为 8 资源、7 授权、1 成员绑定、0 DeerFlow 业务码，角色 active/scope `app`；Gateway ready，随机无效账号登录返回 `401 invalid_credentials`，不再返回 `invalid_client`。**未运行：** 真实成员账号登录、浏览器菜单/按钮验收及公开 HTTPS DeerFlow 入口验收；公网 `:8080` 仍为 HTTP，不应在该入口输入真实密码。
+
+## 2026-11-26 修复 DeerFlow 生产登录同源检查（任务 ID：DEPLOY-20261126-03）
+
+- **目标环境修复：** 服务器 `/etc/nginx/conf.d/flowdesk-public-ip-8080.conf` 将外层代理的 `Host` 从 `$host` 改为 `$http_host`，并显式设置 `X-Forwarded-Host: $http_host`，保留公网 `:8080` 端口供 DeerFlow Gateway 同源校验；原配置备份为同目录的 `flowdesk-public-ip-8080.conf.bak-20261126-codex`。IAM/DeerFlow 源码、数据库和凭据均未改动。
+- **验证：** 修改前无凭据同源登录 POST 返回 403；`nginx -t` 通过并重载后，同源无凭据 POST 返回 422，跨站 Origin 仍返回 403。Nginx 为 active，Gateway `/health/ready` 为 ready，数据库及 checkpointer 均为 ok。`nginx -t` 同时提示现存 `api.aijianli.tech` 重复 server_name 警告，本次未处理。真实账号登录和 HTTPS 公网入口验收未运行。
+- **后续联通排查（未完成）：** Gateway 登录日志返回 IAM `HTTP 401 invalid_client`，对应浏览器 502「Failed to connect to the identity platform」。只读核对 IAM 当前 `deerflow` 应用为 active、trusted 且有密钥哈希，UUID 为 `1a25e58b-5368-4bf2-b51a-0a55ec8deafe`；DeerFlow 环境文件仍指向已删除应用 UUID `99febbb3-f773-4ac7-8764-1c8fd2732310`，登录配置从 `DEERFLOW_IAM_CLIENT_SECRET` 读取密钥。客户端密钥需通过管理台轮换并在服务端更新后重试；本次未读取或修改密钥、未运行真实登录验收。
+
+## 2026-11-26 修复生产 SMTP 容器 DNS 解析（任务 ID：DEPLOY-20261126-02）
+
+- **根因：** 生产宿主机可解析 `smtp.163.com`，API 容器经 Docker 内置 DNS `127.0.0.11` 无法解析外部 SMTP 主机；因此忘记密码的统一“发送成功”提示不能证明邮件已投递，邀请的 `email_sent` 也只能表示 SMTP 调用返回成功。
+- **源码完成：** 生产 API Compose 增加可覆盖的 `IAM_DNS_SERVER_1/2`，腾讯云默认使用 `183.60.83.19`、`183.60.82.98`；生产环境示例和运维手册补充 SMTP/DNS 排查与验证命令。数据库、迁移和邮件凭据未改动。
+- **验证：** 本地 `docker compose -f compose.production.yaml -f compose.production.host-nginx.yaml --env-file .env.production.example config --quiet`、`git diff --check` 通过，并确认渲染出两个 DNS 服务器；本地未连接目标生产 Docker，目标环境 SMTP 登录和真实收件箱验收未运行。发布后必须在 API 容器内确认 `getent hosts smtp.163.com` 和 `SMTP_LOGIN_OK`，再发送一次重置/邀请邮件。
 
 ## 2026-11-26 修复生产 HTTP 回调放行配置未传入 API（任务 ID：DEPLOY-20261126-01）
 
