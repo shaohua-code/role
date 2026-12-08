@@ -4,7 +4,6 @@ import { applyBrandToDocument, buildManagementAntdTheme, readCssVar } from '@/st
 
 export type ThemePreference = 'light' | 'dark' | 'system'
 
-const DEFAULT_PRIMARY = '#18181B'
 const MOBILE_MEDIA_QUERY = '(max-width: 650px)'
 
 function readThemePreference(): ThemePreference {
@@ -16,7 +15,7 @@ function readThemePreference(): ThemePreference {
 function readPrimaryColor(): string {
   const stored = localStorage.getItem('iam-primary-color') || ''
   if (/^#[\da-f]{6}$/i.test(stored) && stored.toUpperCase() !== '#5B5BD6') return stored
-  return DEFAULT_PRIMARY
+  return readCssVar('--color-brand', '')
 }
 
 function isDarkHexColor(hex: string): boolean {
@@ -138,6 +137,6 @@ export function useShellAppearance() {
     onThemePreferenceChange,
     bindAppearanceListeners,
     disposeAppearanceListeners,
-    DEFAULT_PRIMARY,
+    DEFAULT_PRIMARY: readCssVar('--color-brand', ''),
   }
 }

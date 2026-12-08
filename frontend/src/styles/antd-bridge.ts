@@ -15,19 +15,19 @@ export interface ManagementThemeInput {
 
 /** Map tokens (+ live primary override) into antd theme token/components. */
 export function buildManagementAntdTheme(input: ManagementThemeInput) {
-  const canvas = readCssVar('--color-bg-canvas', input.isDark ? '#0e0e10' : '#fafafa')
-  const elevated = readCssVar('--color-bg-elevated', input.isDark ? '#18181b' : '#ffffff')
-  const subtle = readCssVar('--color-bg-subtle', input.isDark ? '#1f1f23' : '#f4f4f5')
-  const border = readCssVar('--color-border', input.isDark ? '#2e2e32' : '#e4e4e7')
-  const textPrimary = readCssVar('--color-text-primary', input.isDark ? '#fafafa' : '#18181b')
-  const textSecondary = readCssVar('--color-text-secondary', '#52525b')
-  const brandSubtle = readCssVar('--color-brand-subtle', input.isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(24, 24, 27, 0.06)')
+  const canvas = readCssVar('--color-bg-canvas', input.isDark ? '#101318' : '#f7f8fa')
+  const elevated = readCssVar('--color-bg-elevated', input.isDark ? '#171b22' : '#ffffff')
+  const subtle = readCssVar('--color-bg-subtle', input.isDark ? '#20252e' : '#f0f2f5')
+  const border = readCssVar('--color-border', input.isDark ? '#323a46' : '#e1e4e8')
+  const textPrimary = readCssVar('--color-text-primary', input.isDark ? '#f2f4f7' : '#18212f')
+  const textSecondary = readCssVar('--color-text-secondary', input.isDark ? '#c1c7d0' : '#475467')
+  const brandSubtle = readCssVar('--color-brand-subtle', input.isDark ? 'rgba(120, 169, 255, 0.14)' : 'rgba(37, 99, 235, 0.1)')
   const success = readCssVar('--color-success', '#059669')
   const warning = readCssVar('--color-warning', '#d97706')
   const error = readCssVar('--color-error', '#dc2626')
   const info = readCssVar('--color-info', '#2563eb')
   const fontSans = readCssVar('--font-sans', 'Inter, "Noto Sans SC", system-ui, sans-serif')
-  const brandHover = readCssVar('--color-brand-hover', input.isDark ? '#ffffff' : '#3f3f46')
+  const brandHover = readCssVar('--color-brand-hover', input.isDark ? '#a5c6ff' : '#1d4ed8')
   const controlHeight = input.controlHeight ?? 36
 
   return {
@@ -47,7 +47,7 @@ export function buildManagementAntdTheme(input: ManagementThemeInput) {
       colorBorder: border,
       colorText: textPrimary,
       colorTextSecondary: textSecondary,
-      borderRadius: 8,
+      borderRadius: 6,
       fontFamily: fontSans,
       fontSize: 14,
       controlHeight,
@@ -66,7 +66,7 @@ export function buildManagementAntdTheme(input: ManagementThemeInput) {
         itemSelectedBg: brandSubtle,
         itemSelectedColor: input.primary,
         itemHoverBg: brandSubtle,
-        // 纯黑侧栏：中性白叠加选中，文字灰阶分层——黑白灰轻奢，不用品牌色大面积着色
+        // 深色中性侧栏：当前项维持高对比中性色，品牌色只强调内容区操作。
         darkItemBg: 'transparent',
         // 子菜单容器默认 #000c17 蓝黑，与纯黑侧栏冲突，一并透明化（实测根节点仍走样式层兜底）
         darkSubMenuItemBg: 'transparent',
@@ -74,10 +74,10 @@ export function buildManagementAntdTheme(input: ManagementThemeInput) {
         darkItemHoverBg: 'rgba(255, 255, 255, 0.06)',
         darkItemSelectedBg: 'rgba(255, 255, 255, 0.1)',
         darkItemSelectedColor: '#fafafa',
-        darkPopupBg: '#09090b',
+        darkPopupBg: readCssVar('--color-sider-bg', '#171b22'),
       },
       Card: {
-        borderRadiusLG: 12,
+        borderRadiusLG: 10,
         paddingLG: 24,
       },
       Table: {
@@ -87,7 +87,7 @@ export function buildManagementAntdTheme(input: ManagementThemeInput) {
         rowHoverBg: readCssVar('--color-row-hover', input.isDark ? '#2a2b2e' : '#f2f2f3'),
       },
       Button: {
-        borderRadius: 8,
+        borderRadius: 6,
         controlHeight,
         // U26 主按钮阴影统一口径：全站一律无阴影（此前 disabled/loading 态无阴影、常态有柔影，
         // 同页两种状态肉眼可辨「两套皮肤」），扁平实底与黑白灰体系更一致
@@ -102,6 +102,7 @@ export function applyBrandToDocument(hex: string): void {
   if (!/^#[\da-f]{6}$/i.test(hex)) return
   const root = document.documentElement
   root.style.setProperty('--color-brand', hex)
+  root.style.setProperty('--color-focus-ring', hex)
   // Derive a slightly darker hover by mixing toward black in CSS is hard; keep token hover unless picker set.
   root.style.setProperty('--color-brand-subtle', hexToRgba(hex, 0.1))
 }

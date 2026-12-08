@@ -1,32 +1,31 @@
-/* Management console design tokens — single source of truth (docs/ui-design-system.md).
-   Business Vue/CSS must not introduce new magic hex; change brand only via --color-brand.
-   P350 轻奢极简黑白灰：zinc 纯中性灰阶 + 石墨黑品牌 + 纯黑侧栏；点缀只留语义色。 */
+/* Management console tokens: neutral governance surfaces, graphite navigation, signal-blue actions. */
 
 :root {
-  /* Neutrals (zinc, pure gray) — light content */
-  --color-bg-canvas: #fafafa;
+  /* Governance desk: calm mineral canvas, crisp white work surfaces. */
+  --color-bg-canvas: #f7f8fa;
   --color-bg-elevated: #ffffff;
-  --color-bg-subtle: #f4f4f5;
-  --color-border: #e4e4e7;
-  --color-border-strong: #d4d4d8;
-  --color-text-primary: #18181b;
-  --color-text-secondary: #52525b;
-  --color-text-muted: #a1a1aa;
+  --color-bg-subtle: #f0f2f5;
+  --color-border: #e1e4e8;
+  --color-border-strong: #cbd1d9;
+  --color-text-primary: #18212f;
+  --color-text-secondary: #475467;
+  --color-text-muted: #667085;
 
-  /* Fixed dark sider (pure black luxury) */
-  --color-sider-bg: #09090b;
-  --color-sider-text: #a1a1aa;
+  /* Fixed dark neutral navigation */
+  --color-sider-bg: #171b22;
+  --color-sider-text: #b0b8c5;
   /* U25：折叠按钮等侧栏控件图标用——比正文灰亮半档，与菜单条目文字（72% 白）对齐 */
-  --color-sider-text-strong: rgba(255, 255, 255, 0.78);
-  --color-sider-text-active: #fafafa;
-  --color-sider-item-hover: rgba(255, 255, 255, 0.06);
-  --color-sider-item-active: rgba(255, 255, 255, 0.1);
-  --color-sider-accent: #fafafa;
+  --color-sider-text-strong: rgba(255, 255, 255, 0.84);
+  --color-sider-text-active: #ffffff;
+  --color-sider-item-hover: rgba(255, 255, 255, 0.07);
+  --color-sider-item-active: rgba(255, 255, 255, 0.11);
+  --color-sider-accent: #8fb6ff;
 
-  /* Brand (graphite black; ColorPicker may override --color-brand) */
-  --color-brand: #18181b;
-  --color-brand-hover: #3f3f46;
-  --color-brand-subtle: rgba(24, 24, 27, 0.06);
+  /* Signal blue is reserved for intent, active controls, and keyboard focus. */
+  --color-brand: #2563eb;
+  --color-brand-hover: #1d4ed8;
+  --color-brand-subtle: rgba(37, 99, 235, 0.1);
+  --color-focus-ring: #2563eb;
   /* 行悬浮底色：brand-subtle 是半透明色，fixed 列（sticky）会透出滚动内容（P351 实测），
      这里给等效的不透明混合色，浅色随 ColorPicker 覆盖的 --color-brand 联动 */
   --color-row-hover: color-mix(in srgb, var(--color-brand) 6%, var(--color-bg-elevated));
@@ -41,9 +40,9 @@
 
 
   /* Semantic — 唯一的高饱和点缀 */
-  --color-success: #059669;
-  --color-warning: #d97706;
-  --color-error: #dc2626;
+  --color-success: #027a48;
+  --color-warning: #b54708;
+  --color-error: #b42318;
   --color-info: #2563eb;
 
   /* Typography */
@@ -61,9 +60,9 @@
   --space-10: 40px;
 
   /* Radius */
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
   --radius-full: 9999px;
 
   /* Shadows — 轻奢核心：贴地 1px + 大而极柔的环境影 */
@@ -78,27 +77,30 @@
   --header-height: 56px;
   --content-padding-x: 24px;
   --control-height: 36px;
-  /* Login shell (black canvas, restrained white glow) */
+  /* Login shell */
   --color-login-canvas: #09090b;
-  --color-login-card: color-mix(in srgb, #ffffff 94%, transparent);
 }
 
 html[data-theme="dark"] {
-  --color-bg-canvas: #0e0e10;
-  --color-bg-elevated: #18181b;
-  --color-bg-subtle: #1f1f23;
-  --color-border: #2e2e32;
-  --color-border-strong: #3f3f46;
-  --color-text-primary: #fafafa;
-  --color-text-secondary: #a1a1aa;
-  --color-text-muted: #71717a;
-  /* 暗色内容区里黑品牌不可见：品牌翻转为近白，subtle 用白叠加 */
-  --color-brand: #fafafa;
-  --color-brand-hover: #ffffff;
-  --color-brand-subtle: rgba(255, 255, 255, 0.08);
+  --color-bg-canvas: #101318;
+  --color-bg-elevated: #171b22;
+  --color-bg-subtle: #20252e;
+  --color-border: #323a46;
+  --color-border-strong: #46505e;
+  --color-text-primary: #f2f4f7;
+  --color-text-secondary: #c1c7d0;
+  --color-text-muted: #98a2b3;
+  --color-brand: #78a9ff;
+  --color-brand-hover: #a5c6ff;
+  --color-brand-subtle: rgba(120, 169, 255, 0.14);
+  --color-focus-ring: #78a9ff;
+  --color-success: #32d583;
+  --color-warning: #fdb022;
+  --color-error: #f97066;
+  --color-info: #84caff;
   --color-row-hover: color-mix(in srgb, var(--color-brand) 8%, var(--color-bg-elevated));
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.28);
   --shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.45), 0 24px 48px rgba(0, 0, 0, 0.55);
   /* 深色主题下电光蓝提亮保证对比；点阵换白低透明。 */
   --color-tech-accent: #60a5fa;

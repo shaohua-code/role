@@ -5,6 +5,7 @@ import type { Rule } from 'ant-design-vue/es/form'
 import { ApiRequestError, api, setToken } from '@/api'
 import { fetchAuthPublicCapabilities, type AuthPublicCapabilities } from '@/api/authCapabilities'
 import { validateReservedEmailDomain } from '@/utils/emailValidation'
+import { readCssVar } from '@/styles/antd-bridge'
 import AdminEmpty from '@/components/AdminEmpty.vue'
 import { resolveThemeAssetUrl, themeCardShadow, themeChoice, themeFontFamily, themeHex, themeNumber, themeRgba } from '@/styles/theme'
 
@@ -146,7 +147,7 @@ const consoleLoginNote = computed(() => {
   return '公开注册当前未开放，新用户请联系平台管理员获取邀请；首个平台管理员由部署引导命令创建。'
 })
 const oidcPrimaryColor = computed(() => /^#[\da-f]{6}$/i.test(String(oidcTheme.value.primary_color || ''))
-  ? String(oidcTheme.value.primary_color) : '#18181B')
+  ? String(oidcTheme.value.primary_color) : readCssVar('--color-brand', ''))
 const oidcLogoUrl = computed(() => resolveThemeAssetUrl(oidcTheme.value.logo_url))
 const oidcLogoStyle = computed(() => {
   const size = themeNumber(oidcTheme.value.logo_size, 32, 96, 40)

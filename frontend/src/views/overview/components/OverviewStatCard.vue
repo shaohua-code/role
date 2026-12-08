@@ -26,10 +26,11 @@ defineOptions({ inheritAttrs: false })
   <component
     :is="clickable ? 'button' : 'div'"
     :type="clickable ? 'button' : undefined"
-    class="group flex flex-col rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-bg-elevated)] p-4 text-left transition-colors duration-150 hover:border-[var(--color-border-strong)] hover:bg-[var(--color-bg-subtle)]"
+    class="group flex flex-col rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg-elevated)] p-4 text-left transition-colors duration-150"
+    :class="clickable ? 'cursor-pointer hover:border-[var(--color-brand)] hover:bg-[var(--color-bg-subtle)]' : 'cursor-default'"
   >
-    <span class="flex w-full items-center justify-between">
-      <span class="font-mono text-[10px] font-medium tracking-[0.08em] text-[var(--color-text-muted)]">{{ index }}</span>
+    <span v-if="index || clickable" class="flex w-full items-center justify-between">
+      <span v-if="index" class="font-mono text-[10px] font-medium tracking-[0.08em] text-[var(--color-text-muted)]">{{ index }}</span>
       <ArrowRightOutlined
         v-if="clickable"
         class="text-xs text-[var(--color-text-muted)] opacity-0 transition-opacity duration-150 group-hover:opacity-100"

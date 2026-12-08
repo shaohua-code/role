@@ -23,6 +23,7 @@ export {
   FileSearchOutlined,
   ReadOutlined,
   SearchOutlined,
+  InboxOutlined,
   IdcardOutlined,
   MenuOutlined,
   MenuFoldOutlined,

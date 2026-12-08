@@ -47,6 +47,8 @@
 - **通用组件优先**：有则复用，禁止重复造轮子。
 - **目录约定**：`文件夹/index` 写法；有关联关系的文件放同一文件夹。
 
+**2026-12-08 视觉系统更新：** 管理台继续使用 Vue 3 + Ant Design Vue + Tailwind；全局 `styles/tokens.css` 统一冷灰/白色表面、石墨侧栏、蓝色交互强调、语义状态色、深色主题与圆角层级。`style.css` 提供共用焦点轮廓、页头/工作台表面和移动控件尺寸；`AdminEmpty` 统一为 Ant Design 官方矢量图标。管理台源码构建与 ESLint 通过；浏览器截图及 375/768/1024/1440px 实机验收本轮未运行。
+
 **2026-10-28 P398 全站工具条筛选条统一重设计：** 全局 `.admin-table-toolbar` 控件宽度改三级体系（搜索 `min(100%,320px)` / 普通下拉 160px / `admin-filter-wide` 长枚举 208px），style.css 为唯一权威源（原一刀切 320px 未分层规则曾压过页面 Tailwind 宽度类致换行参差）；`AdminTableToolbar` 左区 gap-2、右区 `lg:ml-auto` + 细分隔线；清理 8 个页面的失效宽度类与死 scoped 样式；工具条阴影/深色边框 slate 残留改 token。新筛选下拉宽度**不要再写页面级宽度类**，长枚举加 `admin-filter-wide` 即可。验证：`vue-tsc -b` + `vite build` exit 0（10.65s）；浏览器走查未运行（待用户复看）。
 
 **2026-10-28 P397 管理台五页重设计：** 统一「统计带→工具条（搜索+筛选）→精简表格→行点击详情抽屉」信息架构，覆盖 /tenants /roles /permissions /applications /application-workspace。新通用组件：`components/AdminStatBand.vue`（账本式统计卡带，v-model 点击筛选）、`components/AdminDetailDrawer.vue`（详情抽屉骨架）、`components/AdminMonoValue.vue`（mono 值 + hover 一键复制）；`CopyOutlined` 加入 `plugins/icons.ts` 出口。交互约定：详情/浏览类用抽屉、编辑类留弹窗；行点击经 `customRow` 下钻，操作列与行内链接 `@click.stop` 防冒泡；工作台三 Tab 经 `stats` 事件向父级上报计数渲染概览统计条；`/application-workspace?application_id=` 深链预选应用。验证：`vue-tsc -b` + `vite build` exit 0（8.97s）；浏览器走查未运行（本机无后端运行环境，待用户复看）。

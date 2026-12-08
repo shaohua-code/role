@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { api } from '@/api'
 import { ADMIN_API_PREFIX, cachedHasAny } from '@/api/capabilities'
+import { readCssVar } from '@/styles/antd-bridge'
 import { resolveThemeAssetUrl, themeCardShadow, themeChoice, themeFontFamily, themeHex, themeNumber, themeRgba } from '@/styles/theme'
 import AdminPageHeader from '@/components/AdminPageHeader.vue'
 import AdminColorField from '@/components/AdminColorField.vue'
@@ -66,7 +67,7 @@ function createDefaultTheme(): ThemeConfig {
   return {
     title: '欢迎登录',
     welcome_text: '安全访问您的工作空间',
-    primary_color: '#18181B',
+    primary_color: readCssVar('--color-brand', ''),
     background_color: '#fafafa',
     background_url: '',
     logo_url: '',
@@ -200,7 +201,7 @@ async function loadThemeHistory(applicationId: string): Promise<void> {
     themeDraft.value = {
       title: String(config.title || '欢迎登录'),
       welcome_text: String(config.welcome_text || ''),
-      primary_color: String(config.primary_color || '#18181B'),
+      primary_color: String(config.primary_color || readCssVar('--color-brand', '')),
       background_color: String(config.background_color || '#fafafa'),
       background_url: String(config.background_url || ''),
       logo_url: String(config.logo_url || ''),

@@ -6,6 +6,7 @@ import { BarChart, PieChart } from 'echarts/lib/export/charts'
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/lib/export/components'
 import { CanvasRenderer } from 'echarts/lib/export/renderers'
 import type { AdminOverview } from '@/api'
+import { readCssVar } from '@/styles/antd-bridge'
 
 echarts.use([PieChart, BarChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
 
@@ -14,7 +15,7 @@ const props = withDefaults(defineProps<{
   primaryColor?: string
   loading?: boolean
 }>(), {
-  primaryColor: '#18181B',
+  primaryColor: readCssVar('--color-brand', ''),
   loading: false,
 })
 
@@ -61,7 +62,7 @@ function metricRows() {
   return [
     { name: '租户', value: o?.tenants ?? 0 },
     { name: '接入应用', value: o?.applications ?? 0 },
-    { name: '平台用户', value: o?.users ?? 0 },
+    { name: '用户', value: o?.users ?? 0 },
     { name: '角色', value: o?.roles ?? 0 },
     { name: '近期审计', value: o?.recent_audits ?? 0 },
   ]
@@ -173,10 +174,7 @@ onUnmounted(() => {
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
     <a-card :bordered="false" class="overflow-hidden shadow-sm">
       <div class="mb-2 flex items-baseline justify-between gap-3">
-        <h3 class="mb-0 flex items-baseline gap-2 text-base font-semibold text-[var(--color-text-primary)]">
-          <span class="font-mono text-[11px] font-medium text-[var(--color-text-muted)]">A</span>
-          数据构成
-        </h3>
+        <h3 class="mb-0 text-base font-semibold text-[var(--color-text-primary)]">数据构成</h3>
         <span class="text-xs text-[var(--color-text-muted)]">占比</span>
       </div>
       <div class="relative h-72 w-full min-w-0">
@@ -193,10 +191,7 @@ onUnmounted(() => {
     </a-card>
     <a-card :bordered="false" class="overflow-hidden shadow-sm">
       <div class="mb-2 flex items-baseline justify-between gap-3">
-        <h3 class="mb-0 flex items-baseline gap-2 text-base font-semibold text-[var(--color-text-primary)]">
-          <span class="font-mono text-[11px] font-medium text-[var(--color-text-muted)]">B</span>
-          各目录记录数
-        </h3>
+        <h3 class="mb-0 text-base font-semibold text-[var(--color-text-primary)]">各目录记录数</h3>
         <span class="text-xs text-[var(--color-text-muted)]">降序</span>
       </div>
       <div ref="barHost" class="h-72 w-full min-w-0" role="img" aria-label="各目录记录数横向柱状图" />

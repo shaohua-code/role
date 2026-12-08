@@ -354,7 +354,6 @@ watch(() => [props.active, tenantId.value] as const, ([active, selectedTenant]) 
 
 <style scoped>
 .tenant-access-page { display: grid; gap: 20px; }
-.data-card { border-radius: 16px; }
 .table-toolbar, .sub-toolbar { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
 .tenant-filter { flex: 0 0 auto; }
 .member-search { width: min(360px, 100%); }

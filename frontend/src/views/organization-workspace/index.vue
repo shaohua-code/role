@@ -158,7 +158,7 @@ watch(() => props.tenants, () => {
       class="shrink-0"
       eyebrow="ORGANIZATION WORKSPACE"
       title="组织工作台"
-      subtitle="组织归属租户：① 左侧选择或新建组织；② 在「成员」查看直接挂接的成员；③ 在「用户组」查看租户用户组。启停与负责人在「设置」。"
+      subtitle="按组织维护直接成员与用户组；负责人、启停和删除操作位于组织节点的「更多」菜单。"
     />
     <div class="flex w-full min-w-0 flex-col items-stretch gap-4 lg:min-h-0 lg:flex-1 lg:flex-row">
       <OrgTree

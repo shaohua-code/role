@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // ant-design-vue 4.2.6 尚未导出 ColorPicker，用输入框承接十六进制主色。
-const model = defineModel<string>({ default: '#18181B' })
+const model = defineModel<string>({ required: true })
 
 function onHexChange(value: string): void {
   if (/^#[\da-f]{6}$/i.test(value)) model.value = value

@@ -154,7 +154,7 @@ function groupMenuKey(groupKey: string): string {
           <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--color-sider-text-active)] text-xs font-semibold text-[var(--color-sider-bg)]">ID</span>
           <span v-if="!props.collapsed" class="min-w-0">
             <strong class="block truncate text-sm font-semibold text-[var(--color-sider-text-active)]">{{ brandTitle }}</strong>
-            <small class="block text-[11px] tracking-[0.06em] text-[var(--color-sider-text)]">Identity Control</small>
+            <small class="block text-[11px] tracking-[0.04em] text-[var(--color-sider-text)]">Access governance</small>
           </span>
         </router-link>
         <!-- U25：折叠图标提亮到 sider-text-strong（颜色类会被无层 reset 吃掉，改由 style.css 固定） -->

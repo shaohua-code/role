@@ -284,6 +284,7 @@ watch(() => [props.shellCatalogGeneration, props.shellApplications?.length] as c
       class="shrink-0"
       eyebrow="APPLICATION WORKSPACE"
       title="应用工作台"
+      subtitle="在同一工作区管理应用、角色、资源授权与模型下发。"
     />
     <!-- R3 编辑部式配权路径：大编号 + Tab 名 + 动作说明，顶部 hairline 锚定；
          步骤可点击直切对应 Tab，功能与视觉合一（本页的记忆点） -->

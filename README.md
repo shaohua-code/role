@@ -10,6 +10,8 @@
 > - 本地：见 [项目启动](docs/项目启动.md)；管理台默认 [http://localhost:5175](http://localhost:5175)。CORS 默认仅放行管理台来源。  
 > - 活文档：[产品需求](docs/产品需求.md) · [应用对接](docs/应用对接.md) · [部署与运维](docs/部署与运维.md) · [项目启动](docs/项目启动.md)。历史见 [CHANGELOG.md](CHANGELOG.md)。
 
+**2026-12-08 管理台视觉系统：** 在不更换 Vue 3 / Ant Design Vue / Tailwind 的前提下，统一为冷灰画布、白色工作面、石墨导航与克制的蓝色交互强调；公共空态、筛选容器、页头和焦点状态使用共用样式。构建与 ESLint 通过；浏览器多视口/登录后验收受 URL 安全检查阻断，详见 [CHANGELOG](CHANGELOG.md)。
+
 **2026-12-02 全项目安全与运维加固（任务 ID `HARDEN-20261202-01`）：** 跨租户越权三项收口（范围与管理面节点按目标租户内计算；单条挂权补校验；解绑 / 替换补天花板）；补齐成员关系直加 / 删除接口；用户详情按租户过滤；Back-Channel 地址校验；模型凭据引用白名单；CI 新增 verify 门禁；生产 Compose 加日志轮转与资源限制；Console 改非特权 Nginx；`backups/`、`dist-release/`、`.trae/` 不再入库。验证结果与未运行项见 [CHANGELOG](CHANGELOG.md)。
 
 **后续模型平台专项（需求设计，未实施）：** [产品需求 §6.4.1](docs/产品需求.md)定义通用模型配置、凭据保管、统一调用、分层限额和对账；当前三级下发及用量账本仍按现有契约运行，配额 enforcement 继续关闭。

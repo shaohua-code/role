@@ -10,7 +10,7 @@ withDefaults(defineProps<{
 
 <template>
   <!-- U4 token 化：原 slate 蓝灰色板混入 zinc 中性体系且浅色下近乎隐形，改设计 token（暗色自动翻转） -->
-  <div class="admin-filter-panel mb-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-subtle)] p-4">
+  <div class="admin-filter-panel mb-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg-subtle)] p-4">
     <div class="grid items-end gap-3" :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${minColumnWidth}px, 1fr))` }">
       <slot />
     </div>

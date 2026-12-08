@@ -14,42 +14,28 @@ body {
   background: var(--color-bg-canvas);
   color: var(--color-text-primary);
   font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  text-rendering: optimizeLegibility;
 }
 
-/* 登录页与 OIDC 主题：黑色画布 + 舞台式布光（P350 黑白灰，禁止多层炫光）。
-   D3 工艺：中心聚光给卡片打底 → 左上/右下极弱环境光 → 卡片分层阴影接地 + 发丝亮边。 */
+/* 登录页与 OIDC 品牌页：用明确的明暗分区建立识别，不增加装饰性光效。 */
 .login-shell {
   min-height: 100vh;
-  background:
-    radial-gradient(42rem 30rem at 50% 38%, rgba(255, 255, 255, 0.05), transparent 68%),
-    radial-gradient(40rem 24rem at 12% -8%, rgba(255, 255, 255, 0.06), transparent 65%),
-    radial-gradient(36rem 22rem at 88% 112%, rgba(255, 255, 255, 0.03), transparent 70%),
-    var(--color-login-canvas);
+  background: var(--color-login-canvas);
 }
 .login-card {
   position: relative;
   z-index: 1;
   width: min(440px, calc(100vw - 32px));
   padding: var(--space-5) var(--space-6);
-  /* 发丝亮边 + 顶部受光：让白卡片在黑画布上有「物件感」而非贴纸感 */
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  background: var(--color-login-card);
-  backdrop-filter: blur(12px);
-  /* 0-2-0 特异度：压过 antd 运行时注入的同权重卡片阴影，保证分层接地阴影生效 */
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.65),
-    0 1px 2px rgba(0, 0, 0, 0.4),
-    0 24px 48px -12px rgba(0, 0, 0, 0.5),
-    0 48px 96px -24px rgba(0, 0, 0, 0.45);
+  background: var(--color-bg-elevated);
+  box-shadow: var(--shadow-lg);
 }
-/* 同规则的高特异度副本：dev 下 cssinjs <style> 后插会覆盖 0-1-0 的 .login-card */
 .login-shell .login-card {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.65),
-    0 1px 2px rgba(0, 0, 0, 0.4),
-    0 24px 48px -12px rgba(0, 0, 0, 0.5),
-    0 48px 96px -24px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-lg);
 }
 .login-brand { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-6); }
 .login-brand strong, .login-brand small { display: block; }
@@ -62,11 +48,8 @@ body {
   height: 36px;
   border: none;
   border-radius: var(--radius-md);
-  /* 石墨渐变 + 顶部受光：黑白体系内做出材质层次（轻奢极简） */
-  background: linear-gradient(180deg, #3f3f46, #18181b);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    var(--shadow-sm);
+  background: var(--color-brand);
+  box-shadow: none;
   font-size: 12px;
   font-weight: 600;
   color: #fff;
@@ -262,7 +245,7 @@ body {
 .admin-table-toolbar .ant-select-selector {
   background: var(--color-bg-elevated);
   border-color: var(--color-border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
@@ -547,8 +530,8 @@ html[data-theme='dark'] .ant-menu-dark.mgmt-sider-menu .ant-menu-submenu-arrow {
   height: var(--header-height) !important;
   line-height: var(--header-height) !important;
   border-color: var(--color-border) !important;
-  background: color-mix(in srgb, var(--color-bg-elevated) 92%, transparent) !important;
-  box-shadow: var(--shadow-sm);
+  background: var(--color-bg-elevated) !important;
+  box-shadow: none;
 }
 .mgmt-shell-content {
   /* R6 滚动条贴边：撤销 max-width 居中——居中会在视口超宽时把滚动条留在容器右缘、
@@ -643,10 +626,17 @@ html[data-theme='dark'] .ant-menu-dark.mgmt-sider-menu .ant-menu-submenu-arrow {
 }
 .mgmt-page-title {
   margin: 0;
-  font-size: 20px;
-  font-weight: 600;
+  font-size: 22px;
+  font-weight: 650;
   line-height: 1.3;
   color: var(--color-text-primary);
+}
+.mgmt-page-subtitle {
+  max-width: 72ch;
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
 }
 .mgmt-eyebrow {
   margin: 0;
@@ -657,7 +647,7 @@ html[data-theme='dark'] .ant-menu-dark.mgmt-sider-menu .ant-menu-submenu-arrow {
   font-weight: 500;
   letter-spacing: 0.06em;
   color: var(--color-text-muted);
-  text-transform: none;
+  text-transform: lowercase;
 }
 .mgmt-eyebrow-bar {
   width: 2px;
@@ -668,7 +658,7 @@ html[data-theme='dark'] .ant-menu-dark.mgmt-sider-menu .ant-menu-submenu-arrow {
 .mgmt-sider {
   background: var(--color-sider-bg) !important;
 }
-/* 纯黑侧栏兜底：antd dark menu 根/子菜单容器默认蓝黑底（#001529/#000c17）。
+/* 石墨侧栏兜底：antd dark menu 根/子菜单容器默认蓝黑底（#001529/#000c17）。
    antd cssinjs 运行时注入晚于本文件，同特异性下按注入顺序胜出（P349 层叠坑），
    故根节点用高特异性、子菜单沿用桥接层 !important 先例强制透明。 */
 .mgmt-sider .ant-menu.ant-menu-dark,
@@ -701,8 +691,9 @@ html[data-theme='dark'] .ant-menu-dark.mgmt-sider-menu .ant-menu-submenu-arrow {
   color: var(--color-text-muted) !important;
 }
 :focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--color-brand-subtle);
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+  box-shadow: none;
 }
 
 @media (max-width: 650px) {
@@ -715,4 +706,9 @@ html[data-theme='dark'] .ant-menu-dark.mgmt-sider-menu .ant-menu-submenu-arrow {
     padding: var(--space-4) !important;
   }
   .mgmt-page-title { font-size: 18px; }
+  .mgmt-page-subtitle { font-size: 13px; }
+  .ant-input-affix-wrapper,
+  .ant-select-single .ant-select-selector,
+  .ant-picker { min-height: 40px; }
+  .ant-select-single .ant-select-selector { align-items: center; }
 }

@@ -866,7 +866,7 @@ watch([
    仅让最后一个区块吃剩余高度，保住页脚贴底与卡片撑满的骨架效果。 */
 .model-governance-page > :last-child { flex: 1 0 auto; }
 .model-governance-page > :last-child > .data-card { flex: 1 0 auto; }
-.data-card { min-width: 0; max-width: 100%; border-radius: 16px; }
+.data-card { min-width: 0; max-width: 100%; }
 .review-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .model-governance-page :deep(.ant-card-body) { min-width: 0; max-width: 100%; }
 .model-governance-page :deep(.ant-table-wrapper) { width: 100%; min-width: 0; max-width: 100%; overflow: hidden; }

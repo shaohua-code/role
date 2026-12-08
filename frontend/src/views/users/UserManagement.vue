@@ -993,7 +993,6 @@ watch(() => props.active, active => { if (active) void loadUsers() }, { immediat
 
 <style scoped>
 .users-page { display: grid; gap: 20px; }
-.data-card { border-radius: 16px; }
 .table-toolbar { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
 .user-search { width: min(320px, 100%); flex: 0 0 auto; }
 .table-hint { flex: 1; color: var(--color-text-secondary); font-size: 12px; }

@@ -304,7 +304,6 @@ watch(() => props.active, active => {
 
 <style scoped>
 .groups-page { display: grid; gap: 20px; }
-.data-card { border-radius: 16px; }
 .table-hint { flex: 1; color: var(--color-text-secondary); font-size: 12px; }
 @media (max-width: 700px) {
   .page-heading { align-items: flex-start; flex-direction: column; }
