@@ -160,9 +160,12 @@ class RegistrationFlow:
     ) -> dict | None:
         """返回允许展示/接受注册的最小字段；主题草稿不参与匿名注册。"""
         settings = settings or get_settings()
+        without_policy = (settings.allow_registration_without_policy
+                          and application.client_id == settings.registration_without_policy_client_id)
         if (not settings.allow_public_registration or not settings.smtp_host or not settings.smtp_from
+                or (without_policy and not settings.public_registration_contact_email)
                 or application.registration_policy != "open"
-                or not application.registration_terms_version or not application.registration_privacy_version
+                or (not without_policy and (not application.registration_terms_version or not application.registration_privacy_version))
                 or not db.scalar(select(Tenant.id).where(
                     Tenant.id == application.tenant_id, Tenant.status == "active", Tenant.kind == "consumer",
                 ))
@@ -174,15 +177,23 @@ class RegistrationFlow:
         ).order_by(ApplicationTheme.version.desc()).limit(1))
         config = theme.config if theme and isinstance(theme.config, dict) else {}
         terms_url, privacy_url = config.get("terms_url"), config.get("privacy_url")
-        if not config.get("show_register") or not terms_url or not privacy_url:
+        if not config.get("show_register") or (not without_policy and (not terms_url or not privacy_url)):
             return None
         return {
             "available": True,
+            "without_policy": without_policy,
+            "contact_email": settings.public_registration_contact_email if without_policy else None,
+            "data_notice": (
+                f"{application.name} 项目维护者使用邮箱发送验证码、识别登录账号，使用姓名展示账号；"
+                "密码以哈希形式保存，请求 IP 用于注册安全与审计。"
+                f"如需查询、更正或申请删除账号资料，请联系 {settings.public_registration_contact_email}。"
+                "目前没有独立的用户协议和隐私政策页面。"
+            ) if without_policy else None,
             "resend_cooldown_seconds": settings.public_registration_cooldown_seconds,
-            "terms_url": terms_url,
-            "privacy_url": privacy_url,
-            "terms_version": application.registration_terms_version,
-            "privacy_version": application.registration_privacy_version,
+            "terms_url": "" if without_policy else terms_url,
+            "privacy_url": "" if without_policy else privacy_url,
+            "terms_version": "" if without_policy else application.registration_terms_version,
+            "privacy_version": "" if without_policy else application.registration_privacy_version,
         }
 
     @staticmethod
@@ -203,11 +214,11 @@ class RegistrationFlow:
         """登记/轮换待验证申请与发件箱；返回值只表示是否排入邮件队列。"""
         settings = settings or get_settings()
         now = now or datetime.now(timezone.utc)
-        # 先核对用户刚才查看的法律文档再碰节流桶，以免陈旧登录页消耗新政策的配额。
+        # 先核对用户刚才看到的注册策略再碰节流桶，避免旧页面消耗新策略配额。
         registration_details = RegistrationFlow.application_registration_details(db, application, settings=settings)
-        if (terms_version != application.registration_terms_version
-                or privacy_version != application.registration_privacy_version
-                or registration_details is None
+        if (registration_details is None
+                or terms_version != registration_details["terms_version"]
+                or privacy_version != registration_details["privacy_version"]
                 or terms_url != registration_details["terms_url"]
                 or privacy_url != registration_details["privacy_url"]):
             raise RegistrationPolicyChanged("当前应用暂未开放注册或注册协议已更新")
@@ -249,6 +260,10 @@ class RegistrationFlow:
             PublicRegistrationChallenge.application_id == application.id,
             PublicRegistrationChallenge.email_hash == email_hash,
         ).with_for_update())
+        stored_terms_version = terms_version or "none"
+        stored_privacy_version = privacy_version or "none"
+        stored_terms_url = terms_url or "none"
+        stored_privacy_url = privacy_url or "none"
         if challenge and challenge.expires_at > now and challenge.consumed_at is None:
             challenge_id = challenge.id
         else:
@@ -264,10 +279,10 @@ class RegistrationFlow:
                 registration_role_id=role.id,
                 registration_role_fingerprint=role_fingerprint,
                 verification_code_hash="pending",
-                terms_version=terms_version,
-                privacy_version=privacy_version,
-                terms_url=terms_url,
-                privacy_url=privacy_url,
+                terms_version=stored_terms_version,
+                privacy_version=stored_privacy_version,
+                terms_url=stored_terms_url,
+                privacy_url=stored_privacy_url,
                 expires_at=now + timedelta(minutes=settings.public_registration_code_minutes),
             )
             db.add(challenge)
@@ -280,10 +295,10 @@ class RegistrationFlow:
         # 重发申请时记录当前默认角色，重发验证码后才接受这版策略。
         challenge.registration_role_id = role.id
         challenge.registration_role_fingerprint = role_fingerprint
-        challenge.terms_version = terms_version
-        challenge.privacy_version = privacy_version
-        challenge.terms_url = terms_url
-        challenge.privacy_url = privacy_url
+        challenge.terms_version = stored_terms_version
+        challenge.privacy_version = stored_privacy_version
+        challenge.terms_url = stored_terms_url
+        challenge.privacy_url = stored_privacy_url
         challenge.verification_code_hash = RegistrationFlow._code_digest(
             settings, challenge_id, RegistrationFlow._derived_code(settings, challenge_id))
         challenge.failed_attempts = 0
@@ -339,10 +354,10 @@ class RegistrationFlow:
                     if challenge and application else None
                 )
                 if (challenge and application and registration_details is not None
-                        and challenge.terms_version == application.registration_terms_version
-                        and challenge.privacy_version == application.registration_privacy_version
-                        and challenge.terms_url == registration_details["terms_url"]
-                        and challenge.privacy_url == registration_details["privacy_url"]):
+                        and challenge.terms_version == (registration_details["terms_version"] or "none")
+                        and challenge.privacy_version == (registration_details["privacy_version"] or "none")
+                        and challenge.terms_url == (registration_details["terms_url"] or "none")
+                        and challenge.privacy_url == (registration_details["privacy_url"] or "none")):
                     jobs.append((row.id, challenge.id, challenge.email, application.name))
                 else:
                     # 总开关/租户/角色/主题策略发生变化时，不再投递旧申请的验证码。

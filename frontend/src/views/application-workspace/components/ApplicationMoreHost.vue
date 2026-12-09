@@ -41,6 +41,26 @@ interface RegistrationRole {
   name: string
 }
 
+interface RegistrationReadiness {
+  ready: boolean
+  without_policy_mode: boolean
+  checks: Record<string, boolean>
+}
+
+const registrationCheckLabels: Record<string, string> = {
+  application_active: '应用已启用',
+  consumer_tenant: '所属消费租户有效',
+  global_enabled: '平台注册总开关已开启',
+  policy_mode: '协议模式与联系邮箱已配置',
+  email_ready: '邮件服务已配置',
+  application_open: '应用允许自助注册',
+  default_role: '默认普通角色有效',
+  agreement_versions: '协议与隐私版本已填写',
+  published_theme: '登录主题已发布',
+  register_visible: '已发布主题显示注册入口',
+  policy_links: '已发布主题包含协议与隐私链接',
+}
+
 const action = defineModel<ApplicationMoreAction | ''>('action', { default: '' })
 
 const props = withDefaults(defineProps<{
@@ -60,6 +80,9 @@ const editOpen = ref(false)
 const saving = ref(false)
 const formRef = ref<{ validate: () => Promise<unknown> }>()
 const registrationRoles = ref<RegistrationRole[]>([])
+const registrationReadiness = ref<RegistrationReadiness | null>(null)
+const registrationReadinessLoading = ref(false)
+let registrationLoadSequence = 0
 const secretOpen = ref(false)
 const secretTitle = ref('保存轮换后的应用客户端密钥')
 const oneTimeSecret = ref('')
@@ -83,6 +106,9 @@ const tenantName = computed(() =>
 
 const isConsumerTenant = computed(() =>
   props.tenants.find(tenant => tenant.id === props.application?.tenant_id)?.kind === 'consumer')
+const registrationUrl = computed(() => props.application
+  ? `${window.location.origin}/register?client_id=${encodeURIComponent(props.application.client_id)}` : '')
+const withoutPolicyMode = computed(() => registrationReadiness.value?.without_policy_mode === true)
 
 // 受信开关仅 L1 / 持 button.apps.manage 可改（hasButton 内含 L1 放行语义）
 const canSetTrust = computed(() => hasButton('button.apps.manage'))
@@ -131,11 +157,27 @@ async function openEdit(application: SettingsApplication): Promise<void> {
   }
   hydrateForm(application)
   editOpen.value = true
+  const sequence = ++registrationLoadSequence
+  registrationReadiness.value = null
+  registrationReadinessLoading.value = true
+  const [roles, readiness] = await Promise.allSettled([
+    api<RegistrationRole[]>(applicationPath(`/applications/${application.id}/registration-roles`)),
+    api<RegistrationReadiness>(applicationPath(`/applications/${application.id}/registration-readiness`)),
+  ])
+  if (sequence !== registrationLoadSequence || props.application?.id !== application.id) return
+  registrationRoles.value = roles.status === 'fulfilled' ? roles.value : []
+  registrationReadiness.value = readiness.status === 'fulfilled' ? readiness.value : null
+  registrationReadinessLoading.value = false
+  if (roles.status === 'rejected') message.error('无法读取可用于注册的普通角色')
+  if (readiness.status === 'rejected') message.error('无法读取注册就绪状态')
+}
+
+async function copyRegistrationUrl(): Promise<void> {
   try {
-    registrationRoles.value = await api<RegistrationRole[]>(applicationPath(`/applications/${application.id}/registration-roles`))
-  } catch (error) {
-    registrationRoles.value = []
-    message.error(error instanceof Error ? error.message : '无法读取应用可用的普通角色')
+    await navigator.clipboard.writeText(registrationUrl.value)
+    message.success('注册链接已复制')
+  } catch {
+    message.error('复制失败，请手动复制链接')
   }
 }
 
@@ -148,8 +190,8 @@ async function saveApplication(): Promise<void> {
     return
   }
   if (form.registration_policy === 'open'
-      && (!form.registration_role_id || !form.registration_terms_version.trim() || !form.registration_privacy_version.trim())) {
-    message.warning('开放自助注册需要选择普通角色，并配置条款与隐私政策版本')
+      && (!form.registration_role_id || (!withoutPolicyMode.value && (!form.registration_terms_version.trim() || !form.registration_privacy_version.trim())))) {
+    message.warning(withoutPolicyMode.value ? '开放自助注册需要选择普通角色' : '开放自助注册需要选择普通角色，并配置条款与隐私政策版本')
     return
   }
   if (form.registration_policy === 'open' && !isConsumerTenant.value) {
@@ -362,9 +404,25 @@ watch([action, () => props.application], ([nextAction, application]) => {
         <a-textarea v-model:value="form.description" :rows="2" :maxlength="500" />
       </a-form-item>
       <a-divider orientation="left">ToC 用户自助注册</a-divider>
+      <div class="mb-4 rounded-[var(--radius-sm)] border border-solid border-[var(--color-border)] p-3">
+        <div class="mb-2 text-[13px] font-semibold text-[var(--color-text-primary)]">注册就绪状态</div>
+        <a-spin :spinning="registrationReadinessLoading">
+          <div v-if="registrationReadiness" class="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
+            <div v-for="(passed, key) in registrationReadiness.checks" :key="key" class="flex items-center gap-2 text-[13px]">
+              <a-tag :color="passed ? 'success' : 'warning'" class="m-0">{{ passed ? '已完成' : '待配置' }}</a-tag>
+              <span>{{ registrationCheckLabels[key] || key }}</span>
+            </div>
+          </div>
+          <a-alert v-else-if="!registrationReadinessLoading" type="warning" show-icon message="无法读取注册状态，请重新打开应用编辑。" />
+        </a-spin>
+        <div v-if="registrationReadiness?.ready" class="mt-3 flex flex-wrap items-center gap-2">
+          <a-button size="small" @click="copyRegistrationUrl">复制专属注册链接</a-button>
+          <a :href="registrationUrl" target="_blank" rel="noopener noreferrer">打开注册页</a>
+        </div>
+      </div>
       <a-alert
         class="mb-4"
-        :message="isConsumerTenant ? '开放注册还要求全局 ALLOW_PUBLIC_REGISTRATION、SMTP、已发布登录主题的注册入口及用户协议/隐私链接同时可用。' : '当前为组织/企业租户，后端禁止公开注册。请先关闭注册，再将租户显式转换为 ToC 消费租户。'"
+        :message="!isConsumerTenant ? '当前为组织/企业租户，后端禁止公开注册。请先关闭注册，再将租户显式转换为 ToC 消费租户。' : withoutPolicyMode ? '当前为无独立协议的过渡模式。公开页将显示注册信息说明；仍需全局开关、联系邮箱、SMTP、合格角色和已发布登录主题。' : '开放注册还要求全局 ALLOW_PUBLIC_REGISTRATION、SMTP、已发布登录主题的注册入口及用户协议/隐私链接同时可用。'"
         type="info"
         show-icon
       />
@@ -382,7 +440,7 @@ watch([action, () => props.application], ([nextAction, application]) => {
             placeholder="选择当前应用的普通角色"
           />
         </a-form-item>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div v-if="!withoutPolicyMode" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <a-form-item label="用户协议版本">
             <a-input v-model:value="form.registration_terms_version" :maxlength="80" placeholder="例如 2026-10" />
           </a-form-item>

@@ -69,6 +69,13 @@ body {
 .login-card .ant-form-item-label > label { font-size: 13px; }
 
 .oidc-login-shell { background-position: center; background-size: cover; background-repeat: no-repeat; padding: 28px; }
+.oidc-login-shell.layout-centered > .ant-layout-content {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
 .oidc-login-shell .oidc-login-card { box-shadow: var(--shadow-lg); }
 .oidc-login-shell .login-brand { margin-bottom: 32px; }
 .oidc-login-shell .brand-mark { position: relative; overflow: hidden; transform: none; }
@@ -182,7 +189,7 @@ body {
 .consent-expiry { color: var(--color-text-secondary); font-size: 12px; margin-bottom: 18px; }
 .consent-actions { display: flex; gap: 12px; }
 .consent-actions > .ant-btn { flex: 1; }
-.registration-legal-hint { margin: 0 0 16px; color: var(--color-text-secondary); font-size: 12px; line-height: 1.65; }
+.registration-legal-hint { margin: 0 0 16px; color: var(--color-text-secondary); font-size: 13px; line-height: 1.5; }
 .registration-legal-hint a { color: var(--color-brand); }
 @media (max-width: 560px) { .consent-scope-list > div { flex-direction: column; gap: 5px; } .consent-actions { flex-direction: column-reverse; } }
 

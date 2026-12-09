@@ -2,9 +2,13 @@
 
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 from uuid import uuid4
 
 from pydantic import ValidationError
+from fastapi import HTTPException
+from fastapi import Response
+from starlette.requests import Request
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -83,6 +87,19 @@ class PublicRegistrationContractTests(unittest.TestCase):
             public_registration_secret="r" * 32,
         )
         self.assertEqual(len(settings.public_registration_secret), 32)
+
+    def test_without_policy_requires_explicit_single_client_and_contact(self) -> None:
+        common = dict(app_env="development", allow_public_registration=True,
+                      public_registration_secret="r" * 32, allow_registration_without_policy=True,
+                      registration_without_policy_client_id=None, public_registration_contact_email=None)
+        with self.assertRaises(ValidationError):
+            Settings(**common)
+        settings = Settings(**(common | {"registration_without_policy_client_id": "toc-client",
+                                       "public_registration_contact_email": "owner@example.com"}))
+        self.assertTrue(settings.allow_registration_without_policy)
+        with self.assertRaises(ValidationError):
+            Settings(**(common | {"registration_without_policy_client_id": "toc-client",
+                                   "public_registration_contact_email": "invalid"}))
 
     def test_registration_hmac_remains_stable_across_jwt_rotation(self) -> None:
         registration_key = "r" * 32
@@ -167,6 +184,75 @@ class PublicRegistrationPolicyTests(unittest.TestCase):
             self.db, self.application, settings=self.settings,
         ))
 
+    def test_single_client_without_policy_keeps_other_app_strict(self) -> None:
+        settings = self.settings.model_copy(update={
+            "allow_registration_without_policy": True,
+            "registration_without_policy_client_id": self.application.client_id,
+            "public_registration_contact_email": "owner@example.test",
+        })
+        self.application.registration_terms_version = None
+        self.application.registration_privacy_version = None
+        self.theme.config = {"show_register": True}
+        self.db.commit()
+        details = RegistrationFlow.application_registration_details(self.db, self.application, settings=settings)
+        self.assertTrue(details["without_policy"])
+        self.assertEqual(details["terms_url"], "")
+        self.assertIn("owner@example.test", details["data_notice"])
+        other_client = settings.model_copy(update={"registration_without_policy_client_id": "other-client"})
+        self.assertIsNone(RegistrationFlow.application_registration_details(self.db, self.application, settings=other_client))
+
+    def test_without_policy_request_accepts_false_consent_only_for_selected_client(self) -> None:
+        from app.api.v1.auth import register
+
+        settings = self.settings.model_copy(update={
+            "allow_registration_without_policy": True,
+            "registration_without_policy_client_id": self.application.client_id,
+            "public_registration_contact_email": "owner@example.test",
+        })
+        self.application.registration_terms_version = None
+        self.application.registration_privacy_version = None
+        self.theme.config = {"show_register": True}
+        self.db.commit()
+        body = RegisterRequest(
+            client_id=self.application.client_id, email="person@example.com", display_name="测试用户",
+            accepted_terms=False, accepted_privacy=False,
+            terms_version="", privacy_version="", terms_url="", privacy_url="",
+        )
+        request = Request({"type": "http", "http_version": "1.1", "method": "POST", "scheme": "http",
+                           "path": "/api/v1/auth/register", "raw_path": b"/api/v1/auth/register",
+                           "query_string": b"", "headers": [], "client": ("127.0.0.1", 1234),
+                           "server": ("test", 80)})
+        with (patch("app.api.v1.auth.get_settings", return_value=settings),
+              patch("app.api.v1.auth.ensure_signing_key"),
+              patch("app.api.v1.auth.RegistrationFlow.request_registration_code", return_value=True) as enqueue):
+            result = register(body, request, Response(), self.db)
+            self.assertIn("message", result)
+            self.assertEqual(enqueue.call_args.kwargs["terms_url"], "")
+        with (patch("app.api.v1.auth.get_settings", return_value=self.settings),
+              patch("app.api.v1.auth.ensure_signing_key")):
+            with self.assertRaises(HTTPException) as denied:
+                register(body, request, Response(), self.db)
+            self.assertEqual(denied.exception.status_code, 403)
+
+    def test_admin_readiness_identifies_application_registration_gates(self) -> None:
+        from app.api.v1.admin.applications import application_registration_readiness
+
+        with (patch("app.api.v1.admin.applications.AdminAccessGuard.has_application_admin_access", return_value=True),
+              patch("app.api.v1.admin.applications.get_settings", return_value=self.settings)):
+            ready = application_registration_readiness(self.application.id, actor=None, db=self.db)
+            self.assertTrue(ready["ready"])
+            self.assertTrue(all(ready["checks"].values()))
+
+            self.application.registration_policy = "disabled"
+            disabled = application_registration_readiness(self.application.id, actor=None, db=self.db)
+            self.assertFalse(disabled["ready"])
+            self.assertFalse(disabled["checks"]["application_open"])
+            self.assertTrue(disabled["checks"]["default_role"])
+        with patch("app.api.v1.admin.applications.AdminAccessGuard.has_application_admin_access", return_value=False):
+            with self.assertRaises(HTTPException) as denied:
+                application_registration_readiness(self.application.id, actor=None, db=self.db)
+            self.assertEqual(denied.exception.status_code, 404)
+
     def test_organization_tenant_cannot_offer_public_registration(self) -> None:
         self.tenant.kind = "organization"
         self.db.commit()
@@ -195,6 +281,7 @@ class PublicRegistrationPolicyTests(unittest.TestCase):
     def test_global_and_per_app_gates_default_to_deny(self) -> None:
         disabled_settings = Settings(
             app_env="development", allow_public_registration=False,
+            allow_registration_without_policy=False,
             public_registration_secret="s" * 32,
             smtp_host="smtp.example.test", smtp_from="no-reply@example.test",
         )

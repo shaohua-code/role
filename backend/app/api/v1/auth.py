@@ -143,16 +143,19 @@ def register(body: RegisterRequest, request: Request, response: Response,
     response.headers["Pragma"] = "no-cache"
     if not settings.allow_public_registration or not settings.smtp_host or not settings.smtp_from:
         raise HTTPException(403, "当前应用暂不开放自助注册")
-    if not body.accepted_terms or not body.accepted_privacy:
-        raise HTTPException(422, "请先阅读并接受用户协议和隐私政策")
     application = db.scalar(select(Application).where(
         Application.client_id == body.client_id,
         Application.status == "active",
     ).with_for_update())
-    if not application or RegistrationFlow.application_registration_details(db, application, settings=settings) is None:
+    if not application:
         raise HTTPException(403, "当前应用暂不开放自助注册")
-    if (body.terms_version != application.registration_terms_version
-            or body.privacy_version != application.registration_privacy_version):
+    registration_details = RegistrationFlow.application_registration_details(db, application, settings=settings)
+    if not registration_details:
+        raise HTTPException(403, "当前应用暂不开放自助注册")
+    if (not registration_details["without_policy"] and (not body.accepted_terms or not body.accepted_privacy)):
+        raise HTTPException(422, "请先阅读并接受用户协议和隐私政策")
+    if (body.terms_version != registration_details["terms_version"]
+            or body.privacy_version != registration_details["privacy_version"]):
         raise HTTPException(409, "注册协议已更新，请刷新页面后重试")
     email = str(body.email).casefold()
     try:
@@ -180,7 +183,7 @@ def register(body: RegisterRequest, request: Request, response: Response,
 @router.post("/register/verify", response_model=AuthResponse, status_code=201)
 def verify_registration(body: RegisterVerifyRequest, request: Request, response: Response,
                         db: Session = Depends(get_db_session)) -> AuthResponse:
-    """验证码通过后在一个事务中创建全局身份、应用租户成员、普通角色、同意记录和会话。"""
+    """验证码通过后在一个事务中创建身份、成员、普通角色与会话；正式协议模式另写同意记录。"""
     settings = get_settings()
     ensure_signing_key()
     response.headers["Cache-Control"] = "no-store"
@@ -220,10 +223,10 @@ def verify_registration(body: RegisterVerifyRequest, request: Request, response:
     # 条款可能在用户收验证码期间更新；旧版本申请不能用新策略创建成员。
     registration_details = RegistrationFlow.application_registration_details(db, application, settings=settings)
     if (registration_details is None
-            or challenge.terms_version != application.registration_terms_version
-            or challenge.privacy_version != application.registration_privacy_version
-            or challenge.terms_url != registration_details["terms_url"]
-            or challenge.privacy_url != registration_details["privacy_url"]):
+            or challenge.terms_version != (registration_details["terms_version"] or "none")
+            or challenge.privacy_version != (registration_details["privacy_version"] or "none")
+            or challenge.terms_url != (registration_details["terms_url"] or "none")
+            or challenge.privacy_url != (registration_details["privacy_url"] or "none")):
         challenge.consumed_at = now
         db.commit()
         raise HTTPException(400, "验证码无效或已过期")
@@ -273,31 +276,35 @@ def verify_registration(body: RegisterVerifyRequest, request: Request, response:
     )):
         db.add(RoleBinding(membership_id=membership.id, role_id=role.id))
 
-    consent = db.scalar(select(PublicRegistrationConsent).where(
-        PublicRegistrationConsent.user_id == user.id,
-        PublicRegistrationConsent.application_id == application.id,
-        PublicRegistrationConsent.terms_version == challenge.terms_version,
-        PublicRegistrationConsent.privacy_version == challenge.privacy_version,
-    ).with_for_update())
-    if consent is None:
-        consent = PublicRegistrationConsent(
-            user_id=user.id,
-            application_id=application.id,
-            terms_version=challenge.terms_version,
-            privacy_version=challenge.privacy_version,
-            terms_url=challenge.terms_url,
-            privacy_url=challenge.privacy_url,
-            source_ip=LoginThrottleService.client_ip_for_request(request, settings),
-            accepted_at=now,
-        )
-        db.add(consent)
+    if not registration_details["without_policy"]:
+        consent = db.scalar(select(PublicRegistrationConsent).where(
+            PublicRegistrationConsent.user_id == user.id,
+            PublicRegistrationConsent.application_id == application.id,
+            PublicRegistrationConsent.terms_version == challenge.terms_version,
+            PublicRegistrationConsent.privacy_version == challenge.privacy_version,
+        ).with_for_update())
+        if consent is None:
+            consent = PublicRegistrationConsent(
+                user_id=user.id,
+                application_id=application.id,
+                terms_version=challenge.terms_version,
+                privacy_version=challenge.privacy_version,
+                terms_url=challenge.terms_url,
+                privacy_url=challenge.privacy_url,
+                source_ip=LoginThrottleService.client_ip_for_request(request, settings),
+                accepted_at=now,
+            )
+            db.add(consent)
     challenge.consumed_at = now
     refresh_token, refresh_expiry, session_id = new_refresh_token(db, user)
     record_event(db, "auth.register", "user", str(user.id), user, request,
                  tenant_id=application.tenant_id,
                  details={"application_id": str(application.id), "role_id": str(role.id),
-                          "terms_version": challenge.terms_version,
-                          "privacy_version": challenge.privacy_version})
+                          "policy_mode": "none" if registration_details["without_policy"] else "agreement",
+                          **({} if registration_details["without_policy"] else {
+                              "terms_version": challenge.terms_version,
+                              "privacy_version": challenge.privacy_version,
+                          })})
     try:
         db.commit()
     except IntegrityError:

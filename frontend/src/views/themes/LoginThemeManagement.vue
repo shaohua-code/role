@@ -385,7 +385,7 @@ async function saveTheme(publish: boolean): Promise<void> {
           <a-form-item label="显示注册入口"><a-switch v-model:checked="themeDraft.show_register" /></a-form-item>
           <a-form-item label="显示忘记密码"><a-switch v-model:checked="themeDraft.show_forgot_password" /></a-form-item>
         </div>
-        <p v-if="themeDraft.show_register" class="theme-help">此开关只控制登录页入口展示。实际注册还需在应用管理中开启策略、配置普通角色与协议版本，并由部署全局开关及邮件服务共同放行。</p>
+        <p v-if="themeDraft.show_register" class="theme-help">此开关只控制登录页入口展示。实际注册还需在应用工作台开启策略、配置普通角色，并由部署全局开关和邮件服务共同放行；协议链接要求以该应用的注册就绪状态为准。</p>
         <details class="theme-advanced">
           <summary>外观细节</summary>
           <div class="theme-field-grid">

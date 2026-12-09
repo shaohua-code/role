@@ -3,7 +3,7 @@
 from functools import lru_cache
 from urllib.parse import urlsplit
 
-from pydantic import Field, model_validator
+from pydantic import EmailStr, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     console_public_url: str = "http://localhost:5175"
     # ToC 自助注册全局总开关；应用仍须 registration_policy=open 且主题开启注册入口。
     allow_public_registration: bool = False
+    # 个人项目过渡模式：须显式开启；不伪造协议同意，生产仍需填写可联系邮箱。
+    allow_registration_without_policy: bool = False
+    registration_without_policy_client_id: str | None = None
+    public_registration_contact_email: EmailStr | None = None
     bootstrap_admin_email: str | None = None
     bootstrap_admin_password: str | None = None
     # 破窗开关默认关闭：平台权限只认角色绑定。仅在灾备时临时开启邮箱旁路，且写审计须标记 break_glass。
@@ -100,6 +104,13 @@ class Settings(BaseSettings):
             raise ValueError("启用邀请邮件时必须同时配置 SMTP_HOST 与 SMTP_FROM")
         if self.allow_public_registration and len(self.public_registration_secret) < 32:
             raise ValueError("开放 ToC 自助注册必须配置至少 32 个字符的 PUBLIC_REGISTRATION_SECRET")
+        if self.allow_registration_without_policy:
+            if not self.allow_public_registration:
+                raise ValueError("无协议注册模式必须同时启用公开注册总开关")
+            if not self.registration_without_policy_client_id:
+                raise ValueError("无协议注册模式必须指定 REGISTRATION_WITHOUT_POLICY_CLIENT_ID")
+            if not self.public_registration_contact_email:
+                raise ValueError("无协议注册模式必须配置有效的 PUBLIC_REGISTRATION_CONTACT_EMAIL")
         if self.app_env == "development":
             return self
 

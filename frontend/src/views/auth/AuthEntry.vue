@@ -20,6 +20,9 @@ type LoginApplication = {
   theme: Record<string, unknown>
   registration?: {
     available: boolean
+    without_policy: boolean
+    contact_email: string | null
+    data_notice: string | null
     resend_cooldown_seconds: number
     terms_url: string
     privacy_url: string
@@ -47,13 +50,15 @@ type ConsentPreview = {
 
 const props = defineProps<{
   loginReturnTo: string
+  directRegistrationRequested: boolean
+  directRegistrationClientId: string
   invitationToken: string
   consentTicket: string
   passwordResetToken: string
   readinessState: string
   readinessLoading: boolean
 }>()
-const { loginReturnTo, invitationToken, consentTicket, passwordResetToken, readinessState } = toRefs(props)
+const { loginReturnTo, directRegistrationRequested, directRegistrationClientId, invitationToken, consentTicket, passwordResetToken, readinessState } = toRefs(props)
 const emit = defineEmits<{
   authenticated: [session: AuthenticatedSession, redirectTo?: string]
   'refresh-readiness': []
@@ -109,7 +114,9 @@ const forgotPasswordMode = ref(false)
 const resetRequestLoading = ref(false)
 const resetCompleteLoading = ref(false)
 const resetRequestSent = ref(false)
-const registerMode = ref(false)
+const registerMode = ref(Boolean(directRegistrationClientId.value))
+const directRegistrationComplete = ref(false)
+const registrationContextLoading = ref(Boolean(directRegistrationClientId.value))
 const registrationCodeRequested = ref(false)
 const registrationRequestLoading = ref(false)
 const registrationVerifyLoading = ref(false)
@@ -130,9 +137,9 @@ const oidcClientId = computed(() => {
 })
 // 管理台可绑定独立 OAuth client，复用同一套邮箱 OTP 注册流程。
 const consoleRegistrationClientId = computed(() => authCapabilities.value?.console_registration?.client_id || '')
-const registrationClientId = computed(() => oidcClientId.value || consoleRegistrationClientId.value)
+const registrationClientId = computed(() => oidcClientId.value || directRegistrationClientId.value || consoleRegistrationClientId.value)
 const oidcTheme = computed(() => loginApplication.value?.theme || {})
-const oidcFlow = computed(() => Boolean(loginReturnTo.value || consentTicket.value))
+const oidcFlow = computed(() => Boolean(loginReturnTo.value || directRegistrationClientId.value || consentTicket.value))
 const registrationAvailable = computed(() => {
   const registration = loginApplication.value?.registration
   if (!registration?.available || !registrationClientId.value) return false
@@ -196,7 +203,7 @@ async function loadAuthCapabilities(): Promise<void> {
   try {
     authCapabilities.value = await fetchAuthPublicCapabilities()
     const consoleRegistration = authCapabilities.value.console_registration
-    if (!oidcClientId.value && consoleRegistration) {
+    if (!oidcClientId.value && !directRegistrationClientId.value && consoleRegistration) {
       loginApplication.value = {
         application_name: consoleRegistration.application_name,
         client_id: consoleRegistration.client_id,
@@ -211,11 +218,13 @@ async function loadAuthCapabilities(): Promise<void> {
 
 async function loadLoginApplication(): Promise<void> {
   if (!authActionsAvailable.value || !registrationClientId.value) return
-  if (!oidcClientId.value && consoleRegistrationClientId.value) return
+  if (!oidcClientId.value && !directRegistrationClientId.value && consoleRegistrationClientId.value) return
   try {
     loginApplication.value = await api<LoginApplication>(`/oidc/login-context?client_id=${encodeURIComponent(registrationClientId.value)}`)
   } catch {
-    message.error('无法读取应用登录配置，请联系管理员')
+    if (!directRegistrationClientId.value) message.error('无法读取应用登录配置，请联系管理员')
+  } finally {
+    registrationContextLoading.value = false
   }
 }
 
@@ -227,6 +236,18 @@ function openForgotPasswordMode(): void {
 
 function openRegisterMode(): void {
   registerMode.value = true
+}
+
+function closeRegisterMode(): void {
+  registerMode.value = false
+  registrationCodeRequested.value = false
+  registrationForm.password = ''
+  registrationForm.code = ''
+  registrationForm.accepted_terms = false
+  registrationForm.accepted_privacy = false
+  registrationResendSeconds.value = 0
+  if (registrationResendTimer) window.clearInterval(registrationResendTimer)
+  registrationResendTimer = undefined
 }
 
 async function login(): Promise<void> {
@@ -259,6 +280,10 @@ async function requestRegistrationCode(): Promise<void> {
   if (!requireAuthService()) return
   const registration = loginApplication.value?.registration
   if (!registrationClientId.value || !registrationAvailable.value || !registration) return
+  if (!registration.without_policy && (!registrationForm.accepted_terms || !registrationForm.accepted_privacy)) {
+    message.warning('请先阅读并同意用户协议和隐私政策')
+    return
+  }
   const isResend = registrationCodeRequested.value
   registrationRequestLoading.value = true
   try {
@@ -268,9 +293,8 @@ async function requestRegistrationCode(): Promise<void> {
         client_id: registrationClientId.value,
         email: registrationForm.email,
         display_name: registrationForm.display_name.trim(),
-        // 公开登录页不展示勾选框；发送验证码即表示同意当前版本协议（与服务端 RegisterRequest 一致）。
-        accepted_terms: true,
-        accepted_privacy: true,
+        accepted_terms: registration.without_policy ? false : registrationForm.accepted_terms,
+        accepted_privacy: registration.without_policy ? false : registrationForm.accepted_privacy,
         terms_version: registration.terms_version,
         privacy_version: registration.privacy_version,
         terms_url: registration.terms_url,
@@ -309,6 +333,11 @@ async function verifyRegistrationCode(): Promise<void> {
     })
     registrationForm.password = ''
     registrationForm.code = ''
+    if (directRegistrationClientId.value) {
+      directRegistrationComplete.value = true
+      message.success('注册成功')
+      return
+    }
     emit('authenticated', result, loginReturnTo.value || undefined)
     if (loginReturnTo.value) { window.location.assign(loginReturnTo.value); return }
     message.success('注册成功')
@@ -512,20 +541,42 @@ onUnmounted(() => {
             <a-button type="primary" html-type="submit" size="large" block :loading="resetCompleteLoading" :disabled="!authActionsAvailable">重置密码</a-button>
           </a-form>
         </template>
+        <template v-else-if="directRegistrationRequested && !directRegistrationClientId">
+          <p class="eyebrow">应用注册</p>
+          <h1>注册链接无效</h1>
+          <p class="login-subtitle">请从应用提供的注册链接重新进入。</p>
+        </template>
+        <template v-else-if="directRegistrationClientId && directRegistrationComplete">
+          <p class="eyebrow">注册完成</p>
+          <h1>应用账号已开通</h1>
+          <p class="login-subtitle">你已获得 {{ loginApplication?.application_name || '当前应用' }} 的基础访问角色。请返回应用登录页，使用注册邮箱和密码登录。</p>
+          <a-alert type="success" show-icon message="邮箱验证与应用注册已完成" />
+        </template>
+        <template v-else-if="directRegistrationClientId && !registrationAvailable">
+          <p class="eyebrow">应用注册</p>
+          <h1>{{ loginApplication?.application_name || '应用' }}账号注册</h1>
+          <p class="login-subtitle">{{ registrationContextLoading || !authActionsAvailable ? '正在检查注册状态。' : '当前应用暂未开放自助注册，请联系应用管理员。' }}</p>
+          <a-spin v-if="registrationContextLoading" />
+        </template>
         <template v-else-if="registerMode">
           <p class="eyebrow">{{ oidcFlow ? 'CREATE YOUR ACCOUNT' : '邮箱注册' }}</p>
           <h1 :style="{ color: themeHex(oidcTheme.title_color, '#202a3b') }">{{ oidcFlow ? `注册 ${loginApplication?.application_name || '应用'}` : '创建你的账号' }}</h1>
           <p class="login-subtitle">{{ oidcFlow ? '验证邮箱后即可创建账号，仅获得此应用配置的基础角色。' : '验证邮箱后即可登录控制台；不会自动获得平台管理员权限。' }}</p>
           <a-form v-if="!registrationCodeRequested" :model="registrationForm" :rules="registrationRequestRules" layout="vertical" @finish="requestRegistrationCode">
+            <a-alert v-if="loginApplication?.registration?.without_policy" class="mb-4" type="info" show-icon message="注册信息说明" :description="loginApplication.registration.data_notice || '请联系项目管理员了解账号资料处理方式。'" />
             <a-form-item label="邮箱地址" name="email"><a-input v-model:value="registrationForm.email" type="email" size="large" autocomplete="email" :maxlength="254" placeholder="name@example.com" /></a-form-item>
             <a-form-item label="姓名" name="display_name"><a-input v-model:value="registrationForm.display_name" size="large" autocomplete="name" :maxlength="120" placeholder="如何称呼你" /></a-form-item>
-            <p v-if="loginApplication?.registration?.terms_url && loginApplication?.registration?.privacy_url" class="registration-legal-hint">
-              点击发送即表示你已阅读并同意
-              <a :href="loginApplication.registration.terms_url" target="_blank" rel="noopener noreferrer">用户协议</a>
-              与
-              <a :href="loginApplication.registration.privacy_url" target="_blank" rel="noopener noreferrer">隐私政策</a>。
-            </p>
-            <a-button type="primary" html-type="submit" size="large" block :loading="registrationRequestLoading" :disabled="!authActionsAvailable" :style="{ background: oidcPrimaryColor, borderColor: oidcPrimaryColor }">发送邮箱验证码</a-button>
+            <div v-if="loginApplication?.registration?.terms_url && loginApplication?.registration?.privacy_url" class="registration-legal-hint">
+              <div class="flex min-h-11 flex-wrap items-center gap-1">
+                <a-checkbox v-model:checked="registrationForm.accepted_terms">同意用户协议</a-checkbox>
+                <a :href="loginApplication.registration.terms_url" target="_blank" rel="noopener noreferrer" aria-label="查看用户协议全文" @click.stop>查看全文</a>
+              </div>
+              <div class="flex min-h-11 flex-wrap items-center gap-1">
+                <a-checkbox v-model:checked="registrationForm.accepted_privacy">同意隐私政策</a-checkbox>
+                <a :href="loginApplication.registration.privacy_url" target="_blank" rel="noopener noreferrer" aria-label="查看隐私政策全文" @click.stop>查看全文</a>
+              </div>
+            </div>
+            <a-button type="primary" html-type="submit" size="large" block :loading="registrationRequestLoading" :disabled="!authActionsAvailable || (!loginApplication?.registration?.without_policy && (!registrationForm.accepted_terms || !registrationForm.accepted_privacy))" :style="{ background: oidcPrimaryColor, borderColor: oidcPrimaryColor }">发送邮箱验证码</a-button>
           </a-form>
           <a-form v-else :model="registrationForm" :rules="registrationVerifyRules" layout="vertical" @finish="verifyRegistrationCode">
             <a-alert class="invitation-summary" type="info" show-icon message="如果该邮箱可用于注册，验证码会发送到邮箱。" description="请检查垃圾邮件；页面倒计时结束后可重新申请。验证邮箱后，新用户设置至少 8 位密码；已有 IAM 账号输入当前密码，原密码不会被修改。" />
@@ -534,7 +585,7 @@ onUnmounted(() => {
             <a-button type="primary" html-type="submit" size="large" block :loading="registrationVerifyLoading" :disabled="!authActionsAvailable" :style="{ background: oidcPrimaryColor, borderColor: oidcPrimaryColor }">验证并创建账号</a-button>
             <a-button type="link" block :disabled="!authActionsAvailable || registrationResendSeconds > 0 || registrationRequestLoading" :loading="registrationRequestLoading" @click="requestRegistrationCode">{{ registrationResendSeconds ? `${registrationResendSeconds} 秒后重新发送` : '重新发送验证码' }}</a-button>
           </a-form>
-          <a-button type="link" block @click="registerMode = false; registrationCodeRequested = false; registrationForm.password = ''; registrationForm.code = ''; registrationResendSeconds = 0">返回登录</a-button>
+          <a-button v-if="!directRegistrationClientId" type="link" block @click="closeRegisterMode">返回登录</a-button>
         </template>
         <template v-else-if="forgotPasswordMode">
           <p class="eyebrow">PASSWORD RECOVERY</p><h1>忘记密码</h1>

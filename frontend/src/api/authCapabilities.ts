@@ -2,6 +2,9 @@
 
 type PublicRegistrationCapabilities = {
   available: boolean
+  without_policy: boolean
+  contact_email: string | null
+  data_notice: string | null
   resend_cooldown_seconds: number
   terms_url: string
   privacy_url: string

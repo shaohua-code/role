@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.api.v1.admin.common import audit, commit_or_conflict, flush_or_conflict, valid_login_redirect_uri, valid_redirect_uri
 from app.core.security import current_user, hash_password, is_platform_admin_user
 from app.services.rbac_guards import PermissionEnforcer
@@ -257,19 +258,24 @@ def update_application(application_id: UUID, body: ApplicationUpdate, request: R
     registration_role_id = changes.get("registration_role_id", row.registration_role_id)
     terms_version = changes.get("registration_terms_version", row.registration_terms_version)
     privacy_version = changes.get("registration_privacy_version", row.registration_privacy_version)
+    settings = get_settings()
+    without_policy = (settings.allow_registration_without_policy
+                      and row.client_id == settings.registration_without_policy_client_id)
     if registration_policy == "open":
         tenant = db.scalar(select(Tenant).where(Tenant.id == row.tenant_id).with_for_update())
         if not tenant or tenant.kind != "consumer":
             raise HTTPException(422, "只有 ToC 消费租户可以开放公开注册")
-        if (RegistrationFlow.eligible_registration_role(db, row, registration_role_id, lock=True) is None
-                or not terms_version or not privacy_version):
-            raise HTTPException(422, "开放自助注册必须选择当前应用的活动普通角色，并配置条款与隐私版本")
+        if RegistrationFlow.eligible_registration_role(db, row, registration_role_id, lock=True) is None:
+            raise HTTPException(422, "开放自助注册必须选择当前应用的活动普通角色")
+        if not without_policy and (not terms_version or not privacy_version):
+            raise HTTPException(422, "开放自助注册必须配置条款与隐私版本")
         published_theme = db.scalar(select(ApplicationTheme).where(
             ApplicationTheme.application_id == row.id,
             ApplicationTheme.status == "published",
         ).order_by(ApplicationTheme.version.desc()).limit(1))
         theme_config = published_theme.config if published_theme and isinstance(published_theme.config, dict) else {}
-        if not theme_config.get("terms_url") or not theme_config.get("privacy_url"):
+        if (not without_policy
+                and (not theme_config.get("terms_url") or not theme_config.get("privacy_url"))):
             raise HTTPException(422, "开放自助注册前，必须在已发布登录主题中配置用户协议和隐私政策链接")
     for field, value in changes.items():
         setattr(row, field, value)
@@ -305,6 +311,42 @@ def list_application_registration_roles(application_id: UUID, actor: User = Depe
         return []
     return [{"id": str(role.id), "key": role.key, "name": role.name}
             for role in roles if RegistrationFlow.eligible_registration_role(db, application, role.id) is not None]
+
+
+@router.get("/applications/{application_id}/registration-readiness")
+def application_registration_readiness(application_id: UUID, actor: User = Depends(current_user),
+                                       db: Session = Depends(get_db_session)) -> dict:
+    """管理员查看逐应用注册缺项；公开入口仍由注册服务独立判定。"""
+    application = db.get(Application, application_id)
+    if not application or not AdminAccessGuard.has_application_admin_access(
+        actor, application.tenant_id, db, manage=True, application_id=application.id,
+    ):
+        raise HTTPException(404, "应用不存在")
+    settings = get_settings()
+    without_policy = (settings.allow_registration_without_policy
+                      and application.client_id == settings.registration_without_policy_client_id)
+    tenant = db.get(Tenant, application.tenant_id)
+    theme = db.scalar(select(ApplicationTheme).where(
+        ApplicationTheme.application_id == application.id,
+        ApplicationTheme.status == "published",
+    ).order_by(ApplicationTheme.version.desc()).limit(1))
+    config = theme.config if theme and isinstance(theme.config, dict) else {}
+    checks = {
+        "application_active": application.status == "active",
+        "consumer_tenant": bool(tenant and tenant.status == "active" and tenant.kind == "consumer"),
+        "global_enabled": settings.allow_public_registration,
+        "policy_mode": not without_policy or bool(settings.public_registration_contact_email),
+        "email_ready": bool(settings.smtp_host and settings.smtp_from),
+        "application_open": application.registration_policy == "open",
+        "default_role": RegistrationFlow.eligible_registration_role(
+            db, application, application.registration_role_id,
+        ) is not None,
+        "agreement_versions": without_policy or bool(application.registration_terms_version and application.registration_privacy_version),
+        "published_theme": theme is not None,
+        "register_visible": config.get("show_register") is True,
+        "policy_links": without_policy or bool(config.get("terms_url") and config.get("privacy_url")),
+    }
+    return {"ready": all(checks.values()), "without_policy_mode": without_policy, "checks": checks}
 
 
 @router.patch("/applications/{application_id}/trusted")

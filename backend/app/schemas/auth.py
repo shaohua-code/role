@@ -17,11 +17,11 @@ class RegisterRequest(BaseModel):
     display_name: str = Field(min_length=1, max_length=120)
     accepted_terms: bool
     accepted_privacy: bool
-    terms_version: str = Field(min_length=1, max_length=80)
-    privacy_version: str = Field(min_length=1, max_length=80)
+    terms_version: str = Field(max_length=80)
+    privacy_version: str = Field(max_length=80)
     # 与服务端当前已发布主题核对，防止旧登录页按新协议版本提交。
-    terms_url: str = Field(min_length=1, max_length=2048)
-    privacy_url: str = Field(min_length=1, max_length=2048)
+    terms_url: str = Field(max_length=2048)
+    privacy_url: str = Field(max_length=2048)
 
     @field_validator("display_name")
     @classmethod
@@ -215,6 +215,9 @@ class PublicRegistrationCapabilities(BaseModel):
     """匿名登录页可展示的注册策略摘要；不含 client secret 或草稿主题。"""
 
     available: bool
+    without_policy: bool = False
+    contact_email: str | None = None
+    data_notice: str | None = None
     resend_cooldown_seconds: int
     terms_url: str
     privacy_url: str

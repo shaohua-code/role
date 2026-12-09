@@ -19,6 +19,7 @@ from app.models import (
     Application,
     ApplicationTheme,
     PublicRegistrationChallenge,
+    PublicRegistrationConsent,
     Permission,
     Role,
     RoleBinding,
@@ -133,6 +134,64 @@ class PublicRegistrationCredentialFlowTests(unittest.TestCase):
         self.assertIsNotNone(self.db.scalar(select(RoleBinding.id).where(
             RoleBinding.membership_id == membership.id, RoleBinding.role_id == self.role.id,
         )))
+
+    def test_without_policy_creates_account_without_false_consent_record(self) -> None:
+        self.settings.allow_registration_without_policy = True
+        self.settings.registration_without_policy_client_id = self.application.client_id
+        self.settings.public_registration_contact_email = "owner@example.test"
+        self.application.registration_terms_version = None
+        self.application.registration_privacy_version = None
+        self.db.scalar(select(ApplicationTheme).where(
+            ApplicationTheme.application_id == self.application.id,
+        )).config = {"show_register": True}
+        self.challenge.terms_version = "none"
+        self.challenge.privacy_version = "none"
+        self.challenge.terms_url = "none"
+        self.challenge.privacy_url = "none"
+        self.db.commit()
+
+        result = self.verify("a sufficiently long password")
+
+        self.assertEqual(result.user.email, self.email)
+        self.assertIsNone(self.db.scalar(select(PublicRegistrationConsent.id).where(
+            PublicRegistrationConsent.user_id == result.user.id,
+        )))
+
+    def test_switching_to_without_policy_invalidates_formal_policy_challenge(self) -> None:
+        self.settings.allow_registration_without_policy = True
+        self.settings.registration_without_policy_client_id = self.application.client_id
+        self.settings.public_registration_contact_email = "owner@example.test"
+        self.application.registration_terms_version = None
+        self.application.registration_privacy_version = None
+        self.db.scalar(select(ApplicationTheme).where(
+            ApplicationTheme.application_id == self.application.id,
+        )).config = {"show_register": True}
+        self.db.commit()
+
+        with self.assertRaises(HTTPException) as error:
+            self.verify("a sufficiently long password")
+
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertIsNotNone(self.challenge.consumed_at)
+        self.assertIsNone(self.db.scalar(select(User.id).where(User.email == self.email)))
+
+    def test_switching_to_formal_policy_invalidates_without_policy_challenge(self) -> None:
+        self.settings.allow_registration_without_policy = True
+        self.settings.registration_without_policy_client_id = self.application.client_id
+        self.settings.public_registration_contact_email = "owner@example.test"
+        self.challenge.terms_version = "none"
+        self.challenge.privacy_version = "none"
+        self.challenge.terms_url = "none"
+        self.challenge.privacy_url = "none"
+        self.db.commit()
+
+        self.settings.allow_registration_without_policy = False
+        with self.assertRaises(HTTPException) as error:
+            self.verify("a sufficiently long password")
+
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertIsNotNone(self.challenge.consumed_at)
+        self.assertIsNone(self.db.scalar(select(User.id).where(User.email == self.email)))
 
     def test_changed_registration_role_consumes_old_challenge(self) -> None:
         replacement_role = Role(

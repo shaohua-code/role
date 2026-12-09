@@ -29,6 +29,7 @@ export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     { path: '/', redirect: () => firstVisiblePath() },
+    { path: '/register', name: 'register', component: NullShell, meta: { requiresCapability: false } },
     {
       path: '/no-access',
       name: 'no_access',
@@ -56,6 +57,7 @@ export const router = createRouter({
 // 绿场守卫：已登录且能力缓存就绪时，深链无权限页 → 首个可见页；
 // 无任何管理码（L4）→ /no-access；能力尚未加载（刷新首跳）时放行，由 App 纠正。
 router.beforeEach(to => {
+  if (to.name === 'register') return true
   if (!getToken()) return true
   // 个人信息页：自助数据，不依赖管理码，所有登录用户可达（含 L4 / no_access 场景）。
   if (to.name === 'profile') return true

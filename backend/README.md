@@ -1,5 +1,9 @@
 # 后端技术、目录与接口说明
 
+**2026-12-08 应用注册就绪检查（任务 ID `REG-20261208-01`）：** `GET /api/v1/admin/applications/{id}/registration-readiness`（同一路由也挂在 `tenant-admin`）要求当前应用管理权限，仅返回逐项布尔状态，不暴露密钥；公开注册端点仍独立复核全部条件。指定 client 可通过显式部署配置使用无独立协议过渡模式，审计标记 `policy_mode=none`，不生成同意记录；本地 DeerFlow 已开放，生产未发布。未修改 schema 或迁移，验证见根 CHANGELOG。
+
+**注册同意续改：** 正式协议模式由 Vue 第一屏显式采集协议与隐私勾选值，`/auth/register` 复核；无协议模式只对指定 client 生效，提交空版本/链接，验证码兑换再次校验策略。隔离注册测试结果见根 CHANGELOG。
+
 活文档：[产品需求](../docs/产品需求.md) · [应用对接](../docs/应用对接.md) · [部署与运维](../docs/部署与运维.md) · [项目启动](../docs/项目启动.md)。历史见 [CHANGELOG.md](../CHANGELOG.md)。
 
 **2026-12-08 管理台视觉更新：** 本次仅修改 Vue 管理台表现层与产品/前端文档；未修改后端 API、判权、schema 或迁移，也未运行后端测试。验证状态见根 [CHANGELOG](../CHANGELOG.md)。

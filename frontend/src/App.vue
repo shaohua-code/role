@@ -113,6 +113,12 @@ const loginReturnTo = (() => {
       ? `${target.pathname}${target.search}` : ''
   } catch { return '' }
 })()
+const directRegistrationRequested = window.location.pathname === '/register'
+const directRegistrationClientId = (() => {
+  if (!directRegistrationRequested) return ''
+  const value = new URLSearchParams(window.location.search).get('client_id') || ''
+  return /^[A-Za-z0-9._-]{3,160}$/.test(value) ? value : ''
+})()
 // 一次性凭证通过 fragment 交付，避免进入服务端访问日志或 Referer；读取后立即清掉当前历史项里的 fragment。
 const authFragment = new URLSearchParams(window.location.hash.replace(/^#/, ''))
 const invitationToken = authFragment.get('invite') || ''
@@ -121,7 +127,7 @@ const passwordResetToken = authFragment.get('password-reset') || ''
 if (['invite', 'consent', 'password-reset'].some((key) => authFragment.has(key))) {
   window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`)
 }
-const token = ref(loginReturnTo || invitationToken || consentTicket || passwordResetToken ? null : getToken())
+const token = ref(loginReturnTo || directRegistrationRequested || invitationToken || consentTicket || passwordResetToken ? null : getToken())
 // 恢复已有 token 时先展示加载态，等管理组件注册与会话探测并行完成后再渲染控制台表格。
 const sessionBootstrapping = ref(Boolean(token.value))
 const tenants = ref<Row[]>([])
@@ -488,6 +494,8 @@ onUnmounted(() => {
   <a-config-provider :theme="antdTheme" :locale="zhCN" :component-size="componentSize">
       <AuthEntry v-if="!token"
         :login-return-to="loginReturnTo"
+        :direct-registration-requested="directRegistrationRequested"
+        :direct-registration-client-id="directRegistrationClientId"
         :invitation-token="invitationToken"
         :consent-ticket="consentTicket"
         :password-reset-token="passwordResetToken"
