@@ -1,5 +1,11 @@
 # 变更日志
 
+## 2026-12-14 公开备份历史清理完成（任务 ID：IAM-REPAIR-20261214-01）
+
+- **远端处理：** 用户明确授权后，先保留受限远端裸镜像，在独立受限裸仓库使用 `git-filter-repo` 从全部历史删除 `backups/`，再以旧 `main`/`master` 提交号作为推送版本约束，将清理后的 `main` 强推并删除远端 `master`。清理后 `main` 为 `273a02573892955420a74806dab47fda52e165de`；提交号变化，旧克隆须重新克隆或显式切换至新历史。
+- **核验：** 清理后 `main` 的代码树与此前源码提交 `3dca9d6` 一致；镜像 `rev-list --objects --all -- backups/` 与当前树 `ls-tree` 均为空，`git fsck --no-reflogs --unreachable` 无残留输出。重新查询远端仅有 `main=273a025...`，无 `master` 或标签；本地干净工作区已抓取并对齐新 `origin/main`。这只能证明当前可见仓库历史，不能消除他人的克隆、缓存或先前下载。
+- **凭据与目标环境：** 开发库 10 个启用账号口令已在上一条所述受审计接口轮换；受限交付文件待所有者安全交付后删除。停用账号保持禁用，恢复前须换密。生产账号、客户端凭据与外部副本的受影响范围仍待独立核查和必要轮换；生产数据库迁移、代码发布及浏览器端到端验收**未运行**。
+
 ## 2026-12-14 开发库迁移与泄露凭据处置续记（任务 ID：IAM-REPAIR-20261214-01）
 
 - **开发库：** 用户明确授权先迁移开发库。迁移前在仅当前用户、SYSTEM、Administrators 可访问的 `D:\secure-backups\iam-dev-20261214` 生成 custom dump 和 SHA-256，随机隔离库恢复演练核对 `0010_model_test_usage` 后清理；随后经 Compose 专用 migrate profile 升级 `0010` → `0011_model_cost_failure`。重建 API 后 `alembic current=head=0011`，API/Console/PostgreSQL 均 healthy，本地 `/api/v1/ready` 200。生产库未迁移、未发布。
