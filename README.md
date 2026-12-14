@@ -1,5 +1,7 @@
 # 统一身份与权限管理平台（IAM）
 
+**2026-12-14 维护进度（IAM-REPAIR-20261214-01）：** 管理节点实例授权与应用角色目标上下文判权已收口；用户目录改为服务端分页；模型价格与账目增加币种、受控失败分类。开发库经受保护备份与恢复演练后升级至 `0011_model_cost_failure`，本地 API readiness 200；生产库尚未迁移。测试与安全历史处置进度见 [CHANGELOG.md](CHANGELOG.md)。
+
 > **现行口径**  
 > - 工程：`D:\project\role`。蓝图参考 `D:\project\user-centent`（仅 IA），**不迁仓**。  
 > - **不做**业务项目接入联调、**不做** DeerFlow 迁移 / 再接入。管理台「新项目接入」向导已下线；只读「项目对接指南」在 `/integration-guide`（旧深链 `/project-integration` 指向该页）。  

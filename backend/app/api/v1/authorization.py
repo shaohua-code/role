@@ -93,6 +93,7 @@ def list_my_models(client_id: str, user: User = Depends(current_user), db: Sessi
         if model.input_cost_per_million is not None else None,
         "output_cost_per_million": float(model.output_cost_per_million)
         if model.output_cost_per_million is not None else None,
+        "cost_currency": model.cost_currency,
     } for model in models]
 
 

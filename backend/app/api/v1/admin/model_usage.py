@@ -15,7 +15,7 @@ from app.db.session import get_db_session
 from app.models.application import Application
 from app.models.identity import User
 from app.models.model_catalog import ModelCatalog, ModelUsageEvent, ModelUsageReservation
-from app.schemas.models import ModelUsageReviewRequest
+from app.schemas.models import FailureCategory, ModelUsageReviewRequest
 from app.services.permission_kinds import ROLE_SCOPE_SUPER
 from app.services.rbac_guards import ActorVisibility, PermissionEnforcer
 from app.services.role_provisioning import CONSOLE_ADMIN_ROLE_KEYS, L1_ROLE_KEY, L3_ROLE_KEY
@@ -29,6 +29,7 @@ def _usage_event_filters(
     outcome: Literal["succeeded", "failed"] | None,
     created_from: date | None,
     created_to: date | None,
+    failure_category: FailureCategory | None = None,
 ) -> list:
     """汇总和账目共用筛选。日期按 UTC 自然日，结束日包含当天。"""
     if created_from and created_to and created_from > created_to:
@@ -40,6 +41,8 @@ def _usage_event_filters(
         filters.append(ModelUsageEvent.model_id == model_id)
     if outcome:
         filters.append(ModelUsageEvent.outcome == outcome)
+    if failure_category:
+        filters.append(ModelUsageEvent.failure_category == failure_category)
     if created_from:
         start = datetime.combine(created_from, time.min, tzinfo=timezone.utc)
         filters.append(ModelUsageEvent.created_at >= start)
@@ -175,7 +178,8 @@ def resolve_model_usage_review(
             tenant_id=reservation.tenant_id, model_id=reservation.model_id,
             application_id=reservation.application_id, user_id=reservation.user_id,
             input_tokens=body.input_tokens, output_tokens=body.output_tokens,
-            estimated_cost=cost, outcome=body.outcome,
+            estimated_cost=cost, cost_currency=model.cost_currency,
+            outcome=body.outcome, failure_category=body.failure_category,
             usage_is_estimated=body.usage_is_estimated,
             source="admin_reconciliation", latency_ms=body.latency_ms,
             # 以 Provider 调用的原始时间记账，管理员处理延迟不改变限额窗口。
@@ -192,7 +196,8 @@ def resolve_model_usage_review(
               "request_id": reservation.request_id, "tenant_id": str(reservation.tenant_id),
               "reason": body.reason, "provider_not_called": body.provider_not_called,
               "input_tokens": body.input_tokens, "output_tokens": body.output_tokens,
-              "outcome": body.outcome, "usage_is_estimated": body.usage_is_estimated,
+              "outcome": body.outcome, "failure_category": body.failure_category,
+              "usage_is_estimated": body.usage_is_estimated,
               "latency_ms": body.latency_ms,
           })
     commit_or_conflict(db)
@@ -206,6 +211,7 @@ def model_usage_summary(
     outcome: Literal["succeeded", "failed"] | None = None,
     created_from: date | None = None,
     created_to: date | None = None,
+    failure_category: FailureCategory | None = None,
     actor: User = Depends(current_user),
     db: Session = Depends(get_db_session),
 ) -> dict:
@@ -216,12 +222,18 @@ def model_usage_summary(
         func.sum(ModelUsageEvent.input_tokens).label("input_tokens"),
         func.sum(ModelUsageEvent.output_tokens).label("output_tokens"),
         func.sum(ModelUsageEvent.estimated_cost).label("estimated_cost"),
+        func.count(func.distinct(ModelUsageEvent.cost_currency)).filter(
+            ModelUsageEvent.estimated_cost.is_not(None)).label("currency_count"),
+        func.min(ModelUsageEvent.cost_currency).filter(
+            ModelUsageEvent.estimated_cost.is_not(None)).label("cost_currency"),
+        func.count().filter(ModelUsageEvent.estimated_cost.is_not(None),
+                            ModelUsageEvent.cost_currency.is_(None)).label("unlabeled_cost_requests"),
         func.count().filter(ModelUsageEvent.estimated_cost.is_(None)).label("unknown_cost_requests"),
         func.count().filter(ModelUsageEvent.outcome == "succeeded").label("succeeded"),
         func.count().filter(ModelUsageEvent.outcome == "failed").label("failed"),
         func.count().filter(ModelUsageEvent.usage_is_estimated.is_(True)).label("estimated_usage_requests"),
     )
-    filters = _usage_event_filters(tenant_id, model_id, outcome, created_from, created_to)
+    filters = _usage_event_filters(tenant_id, model_id, outcome, created_from, created_to, failure_category)
     scope = _actor_usage_scope_filters(
         actor, db, tenant_id,
         tenant_column=ModelUsageEvent.tenant_id,
@@ -229,14 +241,19 @@ def model_usage_summary(
     )
     if scope is None:
         return {"requests": 0, "input_tokens": 0, "output_tokens": 0, "estimated_cost": None,
+                "cost_currency": None, "mixed_currency": False, "unlabeled_cost_requests": 0,
                 "unknown_cost_requests": 0, "succeeded": 0, "failed": 0, "estimated_usage_requests": 0}
     filters.extend(scope)
     if filters:
         stmt = stmt.where(*filters)
     result = db.execute(stmt).one()
+    currency_safe = result.currency_count == 1 and result.unlabeled_cost_requests == 0
     return {"requests": result.requests or 0, "input_tokens": result.input_tokens or 0,
             "output_tokens": result.output_tokens or 0,
-            "estimated_cost": str(result.estimated_cost) if result.estimated_cost is not None else None,
+            "estimated_cost": str(result.estimated_cost) if currency_safe and result.estimated_cost is not None else None,
+            "cost_currency": result.cost_currency if currency_safe else None,
+            "mixed_currency": result.currency_count > 1,
+            "unlabeled_cost_requests": result.unlabeled_cost_requests or 0,
             "unknown_cost_requests": result.unknown_cost_requests or 0,
             "succeeded": result.succeeded or 0, "failed": result.failed or 0,
             "estimated_usage_requests": result.estimated_usage_requests or 0}
@@ -249,12 +266,13 @@ def model_usage_timeline(
     outcome: Literal["succeeded", "failed"] | None = None,
     created_from: date | None = None,
     created_to: date | None = None,
+    failure_category: FailureCategory | None = None,
     actor: User = Depends(current_user),
     db: Session = Depends(get_db_session),
 ) -> dict:
     """按 UTC 自然日聚合请求量与 Token 消耗，供管理台趋势图使用；筛选口径与 summary 完全一致。"""
     PermissionEnforcer.ensure_codes(actor, db, "menu.model_usage", tenant_id=tenant_id, detail="缺少管理权限：menu.model_usage")
-    filters = _usage_event_filters(tenant_id, model_id, outcome, created_from, created_to)
+    filters = _usage_event_filters(tenant_id, model_id, outcome, created_from, created_to, failure_category)
     scope = _actor_usage_scope_filters(
         actor, db, tenant_id,
         tenant_column=ModelUsageEvent.tenant_id,
@@ -286,13 +304,14 @@ def model_usage_by_model(
     outcome: Literal["succeeded", "failed"] | None = None,
     created_from: date | None = None,
     created_to: date | None = None,
+    failure_category: FailureCategory | None = None,
     limit: int = 8,
     actor: User = Depends(current_user),
     db: Session = Depends(get_db_session),
 ) -> dict:
     """按模型聚合 Token 消耗与请求量，供管理台分布图使用；按总 Token 降序取前 N。"""
     PermissionEnforcer.ensure_codes(actor, db, "menu.model_usage", tenant_id=tenant_id, detail="缺少管理权限：menu.model_usage")
-    filters = _usage_event_filters(tenant_id, model_id, outcome, created_from, created_to)
+    filters = _usage_event_filters(tenant_id, model_id, outcome, created_from, created_to, failure_category)
     scope = _actor_usage_scope_filters(
         actor, db, tenant_id,
         tenant_column=ModelUsageEvent.tenant_id,
@@ -311,6 +330,12 @@ def model_usage_by_model(
         func.sum(ModelUsageEvent.input_tokens).label("input_tokens"),
         func.sum(ModelUsageEvent.output_tokens).label("output_tokens"),
         func.sum(ModelUsageEvent.estimated_cost).label("estimated_cost"),
+        func.count(func.distinct(ModelUsageEvent.cost_currency)).filter(
+            ModelUsageEvent.estimated_cost.is_not(None)).label("currency_count"),
+        func.min(ModelUsageEvent.cost_currency).filter(
+            ModelUsageEvent.estimated_cost.is_not(None)).label("cost_currency"),
+        func.count().filter(ModelUsageEvent.estimated_cost.is_not(None),
+                            ModelUsageEvent.cost_currency.is_(None)).label("unlabeled_cost_requests"),
     ).join(ModelCatalog, ModelCatalog.id == ModelUsageEvent.model_id)
         .where(*filters)
         .group_by(ModelUsageEvent.model_id, ModelCatalog.display_name)
@@ -319,7 +344,9 @@ def model_usage_by_model(
     items = [{"model_id": str(row.model_id), "model_name": row.model_name,
               "requests": row.requests,
               "input_tokens": row.input_tokens or 0, "output_tokens": row.output_tokens or 0,
-              "estimated_cost": str(row.estimated_cost) if row.estimated_cost is not None else None}
+              "estimated_cost": str(row.estimated_cost)
+              if row.currency_count == 1 and row.unlabeled_cost_requests == 0 and row.estimated_cost is not None else None,
+              "cost_currency": row.cost_currency if row.currency_count == 1 and row.unlabeled_cost_requests == 0 else None}
              for row in db.execute(stmt).all()]
     return {"items": items}
 
@@ -331,6 +358,7 @@ def list_model_usage_events(
     outcome: Literal["succeeded", "failed"] | None = None,
     created_from: date | None = None,
     created_to: date | None = None,
+    failure_category: FailureCategory | None = None,
     limit: int = 100,
     offset: int = 0,
     actor: User = Depends(current_user),
@@ -341,7 +369,7 @@ def list_model_usage_events(
     # 账目可能持续增长；总数和 offset 分页让管理台可以完整审阅历史记录。
     limit = min(max(limit, 1), 200)
     offset = max(offset, 0)
-    filters = _usage_event_filters(tenant_id, model_id, outcome, created_from, created_to)
+    filters = _usage_event_filters(tenant_id, model_id, outcome, created_from, created_to, failure_category)
     scope = _actor_usage_scope_filters(
         actor, db, tenant_id,
         tenant_column=ModelUsageEvent.tenant_id,
@@ -366,6 +394,7 @@ def list_model_usage_events(
              "user_id": str(user.id), "user_email": user.email,
              "input_tokens": event.input_tokens, "output_tokens": event.output_tokens,
              "estimated_cost": str(event.estimated_cost) if event.estimated_cost is not None else None,
+             "cost_currency": event.cost_currency, "failure_category": event.failure_category,
               "outcome": event.outcome, "usage_is_estimated": event.usage_is_estimated,
               "source": event.source,
              "latency_ms": event.latency_ms, "created_at": event.created_at}

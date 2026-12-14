@@ -1,5 +1,42 @@
 # 变更日志
 
+## 2026-12-14 开发库迁移与泄露凭据处置续记（任务 ID：IAM-REPAIR-20261214-01）
+
+- **开发库：** 用户明确授权先迁移开发库。迁移前在仅当前用户、SYSTEM、Administrators 可访问的 `D:\secure-backups\iam-dev-20261214` 生成 custom dump 和 SHA-256，随机隔离库恢复演练核对 `0010_model_test_usage` 后清理；随后经 Compose 专用 migrate profile 升级 `0010` → `0011_model_cost_failure`。重建 API 后 `alembic current=head=0011`，API/Console/PostgreSQL 均 healthy，本地 `/api/v1/ready` 200。生产库未迁移、未发布。
+- **历史备份盘点：** 旧 SQL 备份最多含 7 个用户与 14 条 OAuth refresh token 哈希；2026-11-16 两份 dump 各含 15 个用户。与当前开发库比对，11 个用户的现行口令哈希仍与 dump 一致（其中 10 个 active、1 个 disabled）；现行本地管理员哈希与旧备份不一致。两个历史 dump 的 Git sidecar 校验均通过，受保护证据副本已留存。未输出邮箱、哈希或凭据。
+- **开发凭据轮换：** 使用当前管理员会话通过受审计 `POST /admin/users/{id}/password` 轮换 10 个 active 账号，旧会话随接口失效；每个新临时密码只存于受限文件 `D:\secure-backups\iam-dev-20261214\rotated-dev-passwords-20261214.jsonl`（10 行、ACL 已核验）。1 个 disabled 账号仍保留旧哈希，保持停用；恢复该账号前须先换密。临时密码需要由项目所有者通过安全渠道交付账号持有人，交付后删除文件。生产账号与客户端凭据是否受影响未验收。
+- **远端处置状态：** 用户已授权按方案清除公开备份历史；GitHub `main` 和 `master` 已只读确认。受保护的远端裸镜像已保存至 `D:\secure-backups\iam-dev-20261214\role-before-history-cleanup.git`。历史重写与远端强推的结果另记，不以本条预报为完成。
+
+## 2026-12-14 IAM 审查整改源码与隔离验证（任务 ID：IAM-REPAIR-20261214-01；关联 AUTHZ-AUDIT-20261208-01 / AUDIT-20261214-01）
+
+- **源码完成：** 管理码未传资源 ID 时只接受通用授权；按角色 ID 写应用角色时，以目标角色的租户和应用复核 `button.roles.manage`；全局平台角色持有者反查按操作者可管理租户收口。用户目录按可见范围和邮箱/姓名过滤后做服务端分页，返回 `items/total/limit/offset`；用户页接入翻页、搜索重置及末页回退，并把当前页租户数改为批量查询。
+- **模型账目源码完成：** 新价格要求三位大写币种，变更现有价格的币种时须重新确认价格；模型目录、业务可见模型清单与 TS SDK 同步币种字段。网关上报、预留结算、管理员核对、模型测试台入账写币种快照与可选受控失败分类；测试台将已知凭据/限流/超时/网络/Provider 错误映射为分类，分类仅允许 `credentials/rate_limit/timeout/network/provider/quota/unknown`，不接收原始错误正文。管理台可录入币种、显示/筛选失败分类；汇总和模型分布遇多币种或历史有金额但币种未知时不输出费用合计。新增 `0011_model_cost_failure` 迁移：三列可空、三项 CHECK，无历史回填；**未对开发或生产数据库执行**。
+- **隔离验证：** 后端完整 `pytest -q` 在最新小改动之前为 395 passed、49 skipped、63 subtests passed（1 条既有 PytestCollectionWarning）；定向权限/模型集为 66 passed、13 skipped；最新定向集为 28 passed、11 skipped、5 subtests passed。用户目录超过 500 人、跨租户隐藏、搜索、全局角色持有者范围、多币种汇总、失败分类及测试台限流映射新增回归通过。前端 `pnpm run build`、`pnpm run lint`、TS SDK `tsc --noEmit`、Alembic 单 head 核对均通过；PostgreSQL 离线升级 SQL 生成成功，仅含三列添加、三项 CHECK 和 revision 更新，未连接目标库。构建保留既有大 chunk 提示。完整后端套件未在最后一次小改动后重跑。
+- **目标环境验收：** 本地管理台 HTTP 200，API `/api/v1/ready` 为 503 `database_migration_pending`；Docker Engine 管道不存在。本会话浏览器访问工具不可用，桌面/375px、深色、键盘及登录态交互未运行。生产 IAM readiness 只读探测为 200，DeerFlow Gateway `setup-status` 仍只返回 `needs_setup=false` / `registration_enabled=false`，无 IAM 注册 URL；DeerFlow 不在本仓库本阶段改造范围。生产发布、受保护备份/恢复、迁移、真实邮件/注册、模型实际入账与业务端 E2E 未运行；本轮源码通过不代表目标环境完成。
+- **安全历史处置：** 只读盘点确认 Git 全部历史仍有 11 个备份路径，`origin/master` 当前树仍有 7 个 SQL/校验文件，`origin/main` 当前树不含备份。涉及凭据轮换、远端历史重写、强推、分叉/缓存处置，尚未执行；须先确定受影响范围、保留受保护证据与协作者切换方案，再获具体动作授权。
+
+## 2026-12-14 IAM 项目现状与待完善项复核（任务 ID：AUDIT-20261214-01）
+
+- **范围与方法：** 对照产品需求、现行前后端源码、12-08 两份审查报告及近期交接记录；只读探测本地和生产公开接口。未修改业务源码、配置、数据库或 DeerFlow。
+- **高优先级：** `AUTHZ-AUDIT-20261208-01` 复现的两个 P1 仍可从现行源码确认：角色 ID 写接口在读取目标角色前以无租户上下文的 `button.roles.manage` 判权，实例级管理码在守卫省略 `resource_id` 时未排除实例授权。需补目标上下文守卫及回归；本次未重复运行漏洞复现。公开 Git 历史中的数据库备份仍由 `git log --all -- backups` 找到，历史清理、可能受影响凭据轮换和远端副本处置未完成。
+- **运行态：** 本地 `localhost:8002/api/v1/ready` 与 `localhost:5175/groups` 均返回 502，管理台浏览器走查和开发注册联调不能验收。生产 IAM readiness 200，DeerFlow `login-context` 显示 `registration.available=true`；生产 DeerFlow Gateway `setup-status` 仍无注册链接字段，相关部署工作流最新一次为失败。真实邮箱 OTP、注册后登录、四类角色和业务数据过滤均未验收。
+- **功能与体验：** 用户目录 API 固定最多 500 条，前端表格只对已返回数据做分页；模型用量仍缺币种与结构化失败原因。此前报告所列总览入口靠后、页头说明仅悬停、emoji 空态及卡片圆角不统一，现行源码已分别改善或收口，不能继续作为未修复缺陷。多工作台及抽屉的 375px/桌面、键盘焦点和深色主题仍需真实浏览器验收。
+- **验证结果：** 静态源码与文档核对、HTTP 只读探测、Git 历史路径核对已运行；后端测试、前端构建、浏览器交互、数据库迁移与目标环境完整流程未运行。没有将历史测试结果视为本轮通过。
+
+## 2026-12-11 DeerFlow 生产 IAM 注册配置完成（任务 ID：REG-20261208-01）
+
+- **根因复核：** 生产 DeerFlow `setup-status` 仍只有 `needs_setup=false`、`registration_enabled=false`，未返回 `iam_registration_url`；该提交的部署 CI gate 失败，Gateway/前端镜像与 deploy 跳过。IAM 匿名 `login-context` 原为 `registration=null`、`theme={}`，也是独立阻断。
+- **生产 IAM 配置：** 先用部署文档中的生产管理员邮箱配合本地受保护的生产密码登录成功；先前 401 是误用开发管理员邮箱。受审计管理端只读就绪清单确认全局开关、消费租户、SMTP、无协议联系渠道均通过，缺应用 `open`、默认角色、已发布主题与 `show_register`。通过管理 API 发布 DeerFlow 主题 v1（显示注册和找回入口），绑定已具本人范围授权的 `deerflow.consumer` 作为默认角色，并将应用注册策略设为 `open`；未更改其他应用。
+- **生产验证：** 管理端 `registration-readiness` 为 `ready=true`、全部检查项 true；匿名 `/oidc/login-context?client_id=deerflow` 返回 `registration.available=true`、`without_policy=true`、主题 `show_register=true`；`/register?client_id=deerflow` HTTP 200。DeerFlow 生产 Gateway 仍无注册链接字段，所以业务登录页入口仍缺失。本轮未验证浏览器实际渲染、真实邮箱投递、OTP 兑换、业务首次登录与最小权限；这些不能标记端到端完成。
+- **开发环境：** 本机 IAM readiness / 登录上下文返回 502，本轮未复验开发。未执行迁移、直接数据库写入或 DeerFlow 源码改动。
+
+## 2026-12-10 DeerFlow 注册入口生产只读复查（任务 ID：REG-20261208-01）
+
+- **生产目标环境：** `https://175.178.62.55:8080/api/v1/auth/setup-status` 返回 200，但只有 `needs_setup=false`、`registration_enabled=false`，没有 `iam_registration_url`；IAM `https://175.178.62.55/api/v1/ready` 为 200，而 `/api/v1/oidc/login-context?client_id=deerflow` 返回 `theme={}`、`registration=null`。这证明业务登录入口与 IAM 注册资格当前都未在生产开放，不能将源码已实现视为线上可注册。
+- **发布阻断：** DeerFlow 提交 `ba2a0c26b5eaddf0fb378a8edeaf9235bb125f98` 的部署 run `48250550580` 在 CI gate 失败，Gateway/前端镜像和 deploy 均跳过；同提交的 AGENTS 检查、前端格式、后端 lint、前端单测等检查失败。生产仍需发布带注册链接字段的新版本。
+- **配置复核限制：** 尝试以本地忽略 `.env` 中生产管理员凭据调用生产管理端只读注册就绪接口，登录返回 401，故不能逐项确认生产的全局开关、角色、应用策略、主题与 SMTP 状态；没有修改生产配置。此前记录的生产应用策略 `disabled`、默认角色未启用、运行 API 未重启仍须以成功管理端就绪检查复核。
+- **开发环境：** 本机 `localhost:8002` IAM readiness / 登录上下文返回 502，未能复验开发注册；本轮未运行真实邮箱验证码、注册兑换和新用户 DeerFlow 登录。未执行迁移、生产写入或 DeerFlow 源码改动。
+
 ## 2026-12-09 DeerFlow 开发与生产接入续做（任务 ID：REG-20261208-01）
 
 - **源码：** DeerFlow Gateway 匿名 setup-status 新增只含公开 issuer/client ID 的 `iam_registration_url`；登录页优先以该地址跳转 IAM 注册，保留原有本地注册配置与服务端闸门。生产临时 IP Nginx 配置改为 HTTPS `:8080` 并保留 Host 端口。IAM 源码沿用本任务此前无独立协议过渡模式，无新增 schema 或迁移。
@@ -2960,5 +2997,3 @@ P381 只挡了「切类型」与「删除」两个入口；本轮把平台引导
 - 同步本地启动指南、前后端 README、整体 README/架构、PRD 与 `iam-project` Skill。
 - PowerShell AST 语法核验通过；本会话 Docker CLI 被系统拒绝且 localhost 不可达，未做服务运行验收；未迁移数据库。
 - 复核确认真实 Docker Desktop CLI 对 `dockerDesktopLinuxEngine` 命名管道返回 permission denied；`localhost:5175`/`8002` 也不可达，因此当前容器状态不可验证。最近成功读取的快照仍是开发库 0021 / 源码 head 0024；未对开发库执行迁移。
-
-

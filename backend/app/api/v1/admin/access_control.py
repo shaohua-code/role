@@ -73,6 +73,15 @@ router = APIRouter(tags=["RBAC 权限管理"])
 PROTECTED_PLATFORM_ROLE_KEYS = frozenset({"platform.admin"})
 
 
+def _ensure_target_role_manage_code(actor: User, db: Session, role: Role) -> None:
+    """Application-role writes require the node in the role's own tenant and app."""
+    if role.application_id is not None:
+        PermissionEnforcer.ensure_codes(
+            actor, db, "button.roles.manage", tenant_id=role.tenant_id,
+            application_id=role.application_id, detail="缺少管理权限：button.roles.manage",
+        )
+
+
 @router.post("/authorization/simulate")
 def simulate_authorization(body: AuthorizationSimulation, actor: User = Depends(current_user),
                            db: Session = Depends(get_db_session)) -> dict:
@@ -241,6 +250,8 @@ def list_role_holders(role_id: UUID, actor: User = Depends(current_user),
         raise HTTPException(404, "角色不存在")
     # 非超管限数据边界内；范围只能向下。
     ActorVisibility.assert_actor_can_see_role(actor, db, role)
+    visible_tenants = PermissionEnforcer.list_actor_code_tenant_ids(actor, db, "menu.roles")
+    membership_filter = (TenantMembership.tenant_id.in_(visible_tenants),) if visible_tenants is not None else ()
 
     holders: dict[UUID, dict] = {}
 
@@ -258,7 +269,7 @@ def list_role_holders(role_id: UUID, actor: User = Depends(current_user),
         select(TenantMembership, User)
         .join(RoleBinding, RoleBinding.membership_id == TenantMembership.id)
         .join(User, User.id == TenantMembership.user_id)
-        .where(RoleBinding.role_id == role_id)
+        .where(RoleBinding.role_id == role_id, *membership_filter)
     ).all()
     for membership, user in direct_rows:
         _record(membership, user, "direct", None)
@@ -268,7 +279,7 @@ def list_role_holders(role_id: UUID, actor: User = Depends(current_user),
         .join(UserGroup, UserGroup.id == UserGroupMembership.group_id)
         .join(UserGroupRole, UserGroupRole.group_id == UserGroup.id)
         .join(User, User.id == TenantMembership.user_id)
-        .where(UserGroupRole.role_id == role_id, UserGroup.status == "active")
+        .where(UserGroupRole.role_id == role_id, UserGroup.status == "active", *membership_filter)
     ).all()
     for membership, user, group in inherited_rows:
         _record(membership, user, "group", group.name)
@@ -337,6 +348,7 @@ def clone_role(role_id: UUID, body: RoleCloneRequest, request: Request,
     source = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     if not source:
         raise HTTPException(404, "角色不存在")
+    _ensure_target_role_manage_code(actor, db, source)
     # 范围只能向下：不能克隆比自己范围更高的角色。
     ActorVisibility.assert_actor_can_manage_role(actor, db, source)
 
@@ -437,6 +449,7 @@ def update_role(role_id: UUID, body: RoleUpdate, request: Request,
     role = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     if not role:
         raise HTTPException(404, "角色不存在")
+    _ensure_target_role_manage_code(actor, db, role)
     ActorVisibility.assert_actor_can_manage_role(actor, db, role)
     changes = body.model_dump(exclude_unset=True)
     if "scope" in changes:
@@ -468,6 +481,7 @@ def set_role_status(role_id: UUID, status: str, request: Request, actor: User = 
     if status not in {"active", "disabled"}: raise HTTPException(422, "状态仅支持 active 或 disabled")
     role = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     if not role: raise HTTPException(404, "角色不存在")
+    _ensure_target_role_manage_code(actor, db, role)
     ActorVisibility.assert_actor_can_manage_role(actor, db, role)
     # 种子保护：禁止停用 L1 平台超管角色，避免锁死平台管理面。
     if status == "disabled" and role.kind == "platform" and role.key in PROTECTED_PLATFORM_ROLE_KEYS:
@@ -490,6 +504,7 @@ def delete_role(role_id: UUID, request: Request, actor: User = Depends(current_u
     role = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     if not role:
         raise HTTPException(404, "角色不存在")
+    _ensure_target_role_manage_code(actor, db, role)
     ActorVisibility.assert_actor_can_manage_role(actor, db, role)
     if role.kind == "platform" and role.key in PROTECTED_PLATFORM_ROLE_KEYS:
         raise HTTPException(422, "平台超管角色为种子保护角色，不允许删除")
@@ -1135,6 +1150,7 @@ def replace_role_permissions(role_id: UUID, body: RolePermissionsUpdate, request
     role = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     if not role:
         raise HTTPException(404, "角色不存在")
+    _ensure_target_role_manage_code(actor, db, role)
     ActorVisibility.assert_actor_can_see_role(actor, db, role)
     if RoleProvisioning.is_application_class_role(role) and not is_platform_admin_user(actor, db):
         raise HTTPException(422, "应用角色请在应用工作台配权")
@@ -1181,6 +1197,7 @@ def grant_permission(role_id: UUID, permission_id: UUID, request: Request,
     role = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     permission = db.scalar(select(Permission).where(Permission.id == permission_id).with_for_update())
     if not role or not permission: raise HTTPException(404, "角色或权限不存在")
+    _ensure_target_role_manage_code(actor, db, role)
     ActorVisibility.assert_actor_can_manage_role(actor, db, role)
     if permission.status != "active": raise HTTPException(409, "停用权限不能新增角色授权")
     # 与批量替换同口径：平台角色校验节点种类与范围下限，应用角色禁止挂平台权限、
@@ -1212,6 +1229,7 @@ def revoke_permission(
     role = db.scalar(select(Role).where(Role.id == role_id).with_for_update())
     permission = db.get(Permission, permission_id)
     if not role or not permission: raise HTTPException(404, "角色或权限不存在")
+    _ensure_target_role_manage_code(actor, db, role)
     ActorVisibility.assert_actor_can_manage_role(actor, db, role)
     result = db.execute(delete(RolePermission).where(RolePermission.role_id == role_id,
                                                      RolePermission.permission_id == permission_id,

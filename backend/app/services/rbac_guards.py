@@ -140,7 +140,9 @@ class PermissionEnforcer:
                 Permission.surface == "management",
             )
         )
-        if resource_id is not None:
+        if resource_id is None:
+            query = query.where(RolePermission.resource_id.is_(None))
+        else:
             query = query.where(
                 RolePermission.resource_id.is_(None) | (RolePermission.resource_id == resource_id),
             )

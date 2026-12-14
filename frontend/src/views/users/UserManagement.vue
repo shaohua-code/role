@@ -70,6 +70,9 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ changed: [] }>()
 
 const users = ref<UserRecord[]>([])
+const userTotal = ref(0)
+const userPage = ref(1)
+const userPageSize = ref(20)
 const canManageUsers = computed(() => cachedHasAny(['button.users.manage']))
 const loading = ref(false)
 const searchText = ref('')
@@ -252,22 +255,42 @@ const createRules = {
   ],
 }
 
-async function loadUsers(): Promise<void> {
+async function loadUsers(resetPage = false): Promise<void> {
   if (!props.active) return
+  if (resetPage) userPage.value = 1
   const sequence = ++requestSequence
   loading.value = true
   try {
     const query = searchText.value.trim()
-    const suffix = query ? `?q=${encodeURIComponent(query)}` : ''
-    const result = await api<UserRecord[]>(`/admin/users${suffix}`)
-    if (sequence === requestSequence && props.active) users.value = result
+    const params = new URLSearchParams({
+      limit: String(userPageSize.value),
+      offset: String((userPage.value - 1) * userPageSize.value),
+    })
+    if (query) params.set('q', query)
+    const result = await api<{ items: UserRecord[], total: number }>(`/admin/users?${params}`)
+    if (sequence === requestSequence && props.active) {
+      users.value = result.items
+      userTotal.value = result.total
+      if (!result.items.length && userPage.value > 1 && result.total > 0) {
+        userPage.value = Math.ceil(result.total / userPageSize.value)
+        await loadUsers()
+      }
+    }
   } catch (error) {
     if (sequence !== requestSequence) return
     users.value = []
+    userTotal.value = 0
     message.error(error instanceof Error ? error.message : '读取用户失败')
   } finally {
     if (sequence === requestSequence) loading.value = false
   }
+}
+
+function onUserTableChange(pagination: { current?: number, pageSize?: number }): void {
+  const nextSize = pagination.pageSize || userPageSize.value
+  userPage.value = nextSize === userPageSize.value ? (pagination.current || 1) : 1
+  userPageSize.value = nextSize
+  void loadUsers()
 }
 
 function openCreate(): void {
@@ -743,13 +766,14 @@ watch(() => props.active, active => { if (active) void loadUsers() }, { immediat
       eyebrow="IDENTITY DIRECTORY"
       title="用户管理"
       subtitle="管理平台账号：创建用户、维护状态与锁定，并配置多租户角色。"
-      hint="最多读取最近 500 个身份；用户可加入多个租户。"
+      hint="用户可加入多个租户。"
       :columns="columns"
       :data-source="users"
       :loading="loading"
       row-key="id"
       :scroll="{ x: 850, y: 'calc(max(360px, 100vh - 430px))' }"
-      :pagination="{ pageSize: 10, showSizeChanger: true, showTotal: (count: number) => `共 ${count} 条` }"
+      :pagination="{ current: userPage, pageSize: userPageSize, total: userTotal, showSizeChanger: true, showTotal: (count: number) => `共 ${count} 条` }"
+      @table-change="onUserTableChange"
       empty-emoji="🧑‍💼"
       empty-text="当前条件下没有用户，可创建用户或调整搜索条件"
     >
@@ -759,9 +783,9 @@ watch(() => props.active, active => { if (active) void loadUsers() }, { immediat
           新建用户
         </a-button>
       </template>
-      <AdminSearchField v-model="searchText" placeholder="搜索邮箱或姓名，回车查询" @search="loadUsers" />
+      <AdminSearchField v-model="searchText" placeholder="搜索邮箱或姓名，回车查询" @search="loadUsers(true)" />
       <template #actions>
-        <a-button :loading="loading" @click="loadUsers">刷新</a-button>
+        <a-button :loading="loading" @click="loadUsers()">刷新</a-button>
       </template>
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'status'">

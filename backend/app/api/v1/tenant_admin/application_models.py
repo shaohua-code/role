@@ -54,6 +54,7 @@ def _serialize_received(model: ModelCatalog) -> dict:
         if model.input_cost_per_million is not None else None,
         "output_cost_per_million": float(model.output_cost_per_million)
         if model.output_cost_per_million is not None else None,
+        "cost_currency": model.cost_currency,
         "status": model.status,
     }
 

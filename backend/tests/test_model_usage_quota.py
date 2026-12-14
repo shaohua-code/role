@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import ValidationError
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
@@ -20,6 +21,7 @@ from app.api.v1.admin.model_usage import (
 from app.api.v1.model_usage import report_usage, reserve_usage, settle_usage
 from app.core.config import get_settings
 from app.db.session import get_engine
+from app.db.base import Base
 from app.models.application import Application
 from app.models.identity import AuditEvent, Tenant, TenantMembership, User
 from app.models.model_catalog import ModelCatalog, ModelUsageEvent, ModelUsageReservation
@@ -27,6 +29,41 @@ from app.schemas.models import ModelUsageReport, ModelUsageReservationRequest, M
 
 
 class ModelUsageQuotaContractTests(unittest.TestCase):
+    def test_failed_usage_accepts_only_safe_failure_category(self) -> None:
+        base = dict(request_id="failed-request-0001", tenant_id=uuid4(), model_id=uuid4(),
+                    application_id=uuid4(), user_id=uuid4(), input_tokens=0,
+                    output_tokens=0, latency_ms=1)
+        self.assertEqual(ModelUsageReport(**base, outcome="failed",
+                                          failure_category="timeout").failure_category, "timeout")
+        for outcome, category in (("succeeded", "timeout"), ("failed", "raw provider error")):
+            with self.subTest(outcome=outcome, category=category), self.assertRaises(ValidationError):
+                ModelUsageReport(**base, outcome=outcome, failure_category=category)
+
+    def test_currency_summary_refuses_to_add_different_or_unknown_units(self) -> None:
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            common = dict(tenant_id=uuid4(), model_id=uuid4(), application_id=uuid4(),
+                          user_id=uuid4(), input_tokens=1, output_tokens=1, outcome="succeeded")
+            db.add_all([
+                ModelUsageEvent(request_id=f"currency-{index:04d}", estimated_cost=1,
+                                cost_currency=currency, **common)
+                for index, currency in enumerate(("USD", "CNY"))
+            ])
+            db.flush()
+            with patch("app.api.v1.admin.model_usage.PermissionEnforcer.ensure_codes"), \
+                 patch("app.api.v1.admin.model_usage._actor_usage_scope_filters", return_value=[]):
+                mixed = model_usage_summary(actor=Mock(), db=db)
+                self.assertTrue(mixed["mixed_currency"])
+                self.assertIsNone(mixed["estimated_cost"])
+                db.add(ModelUsageEvent(request_id="currency-legacy", estimated_cost=1,
+                                       cost_currency=None, **common))
+                db.flush()
+                with_legacy = model_usage_summary(actor=Mock(), db=db)
+                self.assertEqual(with_legacy["unlabeled_cost_requests"], 1)
+                self.assertIsNone(with_legacy["estimated_cost"])
+        engine.dispose()
+
     def test_reservation_requires_full_authorization_context(self) -> None:
         with self.assertRaises(ValidationError):
             ModelUsageReservationRequest(

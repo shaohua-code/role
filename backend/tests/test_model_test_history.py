@@ -12,7 +12,7 @@ from app.api.v1.admin.model_tests import (
     TestConversationCreate, _Conversation, _ModelSnapshot,
     _execute_conversation, _provider_messages,
 )
-from app.services.model_channel import StreamChunk
+from app.services.model_channel import ChannelError, StreamChunk
 
 
 class ModelTestHistoryTests(unittest.TestCase):
@@ -64,6 +64,28 @@ class ModelTestHistoryTests(unittest.TestCase):
 
 
 class ModelTestForwardingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_provider_failure_is_recorded_as_safe_category(self) -> None:
+        async def failed_stream(*_args, **_kwargs):
+            raise ChannelError("rate_limited", "Provider rejected request")
+            yield StreamChunk(kind="answer", text="unreachable")
+
+        model_id = uuid4()
+        conversation = _Conversation(
+            conversation_id="failed-test", request_id="failed-request", model_id=model_id,
+            application_id=uuid4(), tenant_id=uuid4(), operator_id=uuid4(),
+            created_at=time.monotonic(), cancel_event=asyncio.Event(),
+        )
+        snapshot = _ModelSnapshot(
+            id=model_id, key="demo", model_name="demo", provider="test",
+            credential_ref="secret://env/TEST", endpoint_url="https://example.test/v1",
+        )
+        with (patch("app.api.v1.admin.model_tests.resolve_credential", return_value="test-key"),
+              patch("app.api.v1.admin.model_tests.resolve_base_url", return_value="https://example.test/v1"),
+              patch("app.api.v1.admin.model_tests.stream_chat", side_effect=failed_stream),
+              patch("app.api.v1.admin.model_tests._record_usage_sync") as record):
+            await _execute_conversation(conversation, snapshot, "hello", [], {}, time.monotonic())
+        record.assert_called_once_with(conversation, "failed", "rate_limit")
+
     async def test_completed_history_reaches_provider_in_order(self) -> None:
         captured: list[dict] = []
 

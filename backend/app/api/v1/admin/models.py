@@ -69,6 +69,7 @@ def _serialize_model(
         if model.input_cost_per_million is not None else None,
         "output_cost_per_million": float(model.output_cost_per_million)
         if model.output_cost_per_million is not None else None,
+        "cost_currency": model.cost_currency,
         "quota_status": (
             "unlimited" if model.rpm_limit is None and model.tpm_limit is None
             else "enforced" if enforcement_enabled else "configured_only"
@@ -188,6 +189,8 @@ def create_model(
     if body.credential_ref and body.credential_ref.startswith("secret://env/") and not is_allowed_credential_env(
             body.credential_ref.removeprefix("secret://env/")):
         raise HTTPException(422, "凭据引用只支持以 _API_KEY / _API_TOKEN 结尾的供应商密钥环境变量名")
+    if (body.input_cost_per_million is not None or body.output_cost_per_million is not None) and not body.cost_currency:
+        raise HTTPException(422, "设置模型价格时必须指定 ISO 4217 币种")
 
     row = ModelCatalog(**body.model_dump(), tenant_id=platform_tenant.id)
     db.add(row)
@@ -220,6 +223,17 @@ def update_model(
     # 未提交字段保持不变；显式 null 可清除可选值或限额。
     # Secret Manager 引用不会进入审计详情或 API 响应，限额变更只审计字段名。
     changes = body.model_dump(exclude_unset=True)
+    input_price = changes.get("input_cost_per_million", row.input_cost_per_million)
+    output_price = changes.get("output_cost_per_million", row.output_cost_per_million)
+    currency = changes.get("cost_currency", row.cost_currency)
+    price_is_being_set = any(changes.get(field) is not None for field in
+                             ("input_cost_per_million", "output_cost_per_million") if field in changes)
+    if (price_is_being_set or "cost_currency" in changes) and (input_price is not None or output_price is not None) and not currency:
+        raise HTTPException(422, "设置模型价格时必须指定 ISO 4217 币种")
+    if currency != row.cost_currency and (row.input_cost_per_million is not None or row.output_cost_per_million is not None):
+        priced_fields = ("input_cost_per_million", "output_cost_per_million")
+        if any(getattr(row, field) is not None and field not in changes for field in priced_fields):
+            raise HTTPException(422, "变更币种时必须同时重新确认现有输入和输出价格")
     if "endpoint_url" in changes and changes["endpoint_url"] and not valid_redirect_uri(changes["endpoint_url"]):
         raise HTTPException(422, "模型端点必须为 HTTPS 或本地开发地址")
     credential_ref = changes.get("credential_ref")

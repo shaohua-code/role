@@ -241,6 +241,7 @@ def settle_usage(
         "model_id": reservation.model_id, "application_id": reservation.application_id,
         "user_id": reservation.user_id, "input_tokens": body.input_tokens,
         "output_tokens": body.output_tokens, "outcome": body.outcome,
+        "failure_category": body.failure_category,
         "usage_is_estimated": body.usage_is_estimated,
         "latency_ms": body.latency_ms,
     }
@@ -266,7 +267,8 @@ def settle_usage(
             estimated_cost=(Decimal(body.input_tokens) * model.input_cost_per_million
                             + Decimal(body.output_tokens) * model.output_cost_per_million) / Decimal(1_000_000)
             if model.input_cost_per_million is not None and model.output_cost_per_million is not None else None,
-        outcome=body.outcome, usage_is_estimated=body.usage_is_estimated,
+        cost_currency=model.cost_currency, outcome=body.outcome, failure_category=body.failure_category,
+        usage_is_estimated=body.usage_is_estimated,
         source="gateway", latency_ms=body.latency_ms,
         )
         statement = insert(ModelUsageEvent).values(**{
@@ -331,6 +333,7 @@ def report_usage(
             and existing_event.input_tokens == body.input_tokens
             and existing_event.output_tokens == body.output_tokens
             and existing_event.outcome == body.outcome
+            and existing_event.failure_category == body.failure_category
             and existing_event.usage_is_estimated == body.usage_is_estimated
             and existing_event.latency_ms == body.latency_ms
         )
@@ -385,6 +388,7 @@ def report_usage(
         application_id=body.application_id, user_id=body.user_id,
         input_tokens=body.input_tokens, output_tokens=body.output_tokens,
         estimated_cost=_estimate_cost(model, body), outcome=body.outcome,
+        cost_currency=model.cost_currency, failure_category=body.failure_category,
         usage_is_estimated=body.usage_is_estimated, source="gateway", latency_ms=body.latency_ms,
     )
     statement = insert(ModelUsageEvent).values(**{
@@ -399,6 +403,7 @@ def report_usage(
             and existing.application_id == body.application_id and existing.user_id == body.user_id
             and existing.input_tokens == body.input_tokens and existing.output_tokens == body.output_tokens
             and existing.outcome == body.outcome
+            and existing.failure_category == body.failure_category
             and existing.usage_is_estimated == body.usage_is_estimated
             and existing.latency_ms == body.latency_ms
         )

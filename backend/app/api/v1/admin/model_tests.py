@@ -304,7 +304,8 @@ def _purge_expired_conversations() -> None:
             conversation.cancel_event.set()
 
 
-def _record_usage_sync(conversation: _Conversation, outcome: str) -> None:
+def _record_usage_sync(conversation: _Conversation, outcome: str,
+                       failure_category: str | None = None) -> None:
     """测试用量落账（source=model_test，与业务流量可区分但不漏计）。
 
     独立 Session：后台任务与请求生命周期解耦；绝不写提示词/回复正文/凭据。
@@ -332,7 +333,8 @@ def _record_usage_sync(conversation: _Conversation, outcome: str) -> None:
             tenant_id=conversation.tenant_id, model_id=conversation.model_id,
             application_id=conversation.application_id, user_id=conversation.operator_id,
             input_tokens=input_tokens, output_tokens=output_tokens,
-            estimated_cost=estimated_cost, outcome=outcome,
+            estimated_cost=estimated_cost, cost_currency=model.cost_currency,
+            outcome=outcome, failure_category=(failure_category or "unknown") if outcome == "failed" else None,
             usage_is_estimated=estimated, source="model_test",
             latency_ms=int((time.monotonic() - conversation.created_at) * 1000),
         ))
@@ -354,7 +356,7 @@ async def _run_conversation(conversation: _Conversation, model: _ModelSnapshot,
                 _push_event(conversation, "error", {
                     "code": "internal_error", "stage": "internal",
                     "message": "测试台内部错误，本次调用已终止（详情见服务端日志）"})
-                await run_in_threadpool(_record_usage_sync, conversation, "failed")
+                await run_in_threadpool(_record_usage_sync, conversation, "failed", "unknown")
                 _push_event(conversation, "done", {"finish_reason": "error", "outcome": "failed"})
                 conversation.finished = True
         except Exception:
@@ -380,7 +382,7 @@ async def _execute_conversation(conversation: _Conversation, model: _ModelSnapsh
                      resolve_base_url(model.endpoint_url, model.provider)))
     except ChannelError as error:
         _push_event(conversation, "error", {"code": error.code, "message": error.message, "stage": "credential"})
-        await run_in_threadpool(_record_usage_sync, conversation, "failed")
+        await run_in_threadpool(_record_usage_sync, conversation, "failed", "credentials")
         _push_event(conversation, "done", {"finish_reason": "error", "provider_not_called": True})
         conversation.finished = True
         return
@@ -392,6 +394,7 @@ async def _execute_conversation(conversation: _Conversation, model: _ModelSnapsh
     conversation.usage_estimated = True
 
     outcome = "succeeded"
+    failure_category = None
     finish_reason = "stop"
     try:
         async for chunk in stream_chat(
@@ -418,12 +421,19 @@ async def _execute_conversation(conversation: _Conversation, model: _ModelSnapsh
         if conversation.cancel_event.is_set():
             # 用户停止：已收到部分内容如实保留，账目按 failed/估算进入待核对（不伪装完成）。
             outcome = "failed"
+            failure_category = "unknown"
             _push_event(conversation, "status", {
                 "stage": "cancelled", "reached_provider": True,
                 "billing": "部分消耗按估算入账，待核对",
             })
     except ChannelError as error:
         outcome = "failed"
+        failure_category = {
+            "credential_unavailable": "credentials", "credential_rejected": "credentials",
+            "rate_limited": "rate_limit", "connect_timeout": "timeout",
+            "read_timeout": "timeout", "network_error": "network",
+            "upstream_error": "provider",
+        }.get(error.code, "unknown")
         _push_event(conversation, "error", {
             "code": error.code, "message": error.message, "stage": "provider_response",
             "http_status": error.http_status, "retry_after_seconds": error.retry_after_seconds,
@@ -436,7 +446,7 @@ async def _execute_conversation(conversation: _Conversation, model: _ModelSnapsh
         "first_token_ms": conversation.first_token_ms,
         "total_ms": int((time.monotonic() - started) * 1000),
     })
-    await run_in_threadpool(_record_usage_sync, conversation, outcome)
+    await run_in_threadpool(_record_usage_sync, conversation, outcome, failure_category)
     _push_event(conversation, "done", {"finish_reason": finish_reason, "outcome": outcome})
     conversation.finished = True
 

@@ -30,6 +30,8 @@ class ModelCatalog(Base):
     # 每百万 token 的输入/输出单价，供网关侧费用估算。
     input_cost_per_million: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     output_cost_per_million: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    # ISO 4217 币种；历史未标注价格保持 NULL，不推断其单位。
+    cost_currency: Mapped[str | None] = mapped_column(String(3))
     status: Mapped[str] = mapped_column(String(20), default="active", server_default="active", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -93,7 +95,10 @@ class ModelUsageEvent(Base):
     output_tokens: Mapped[int] = mapped_column(nullable=False)
     # 按目录单价估算的费用快照，仅用于分析展示，不作为结算依据。
     estimated_cost: Mapped[Decimal | None] = mapped_column(Numeric(18, 8))
+    cost_currency: Mapped[str | None] = mapped_column(String(3))
     outcome: Mapped[str] = mapped_column(String(20), nullable=False)
+    # 仅保存受控分类，不保存 Provider 原始错误正文。
+    failure_category: Mapped[str | None] = mapped_column(String(32))
     # 上游未返回精确计数、用量为估算值时置真。
     usage_is_estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     # gateway=网关实时上报；admin_reconciliation=管理台对账补录。

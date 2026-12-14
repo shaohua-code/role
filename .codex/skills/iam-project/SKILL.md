@@ -6,6 +6,8 @@ metadata:
 ---
 Admin UI changes must follow the UI hard rules in docs/产品需求.md (reuse shared components; folder/index layout; related files in one folder).
 
+**2026-12-14 当前迁移状态：** 源码新增 `0011_model_cost_failure`，为模型价格/用量增加可空币种与受控失败分类；开发库已备份、恢复演练并迁移至 0011，生产库尚未执行。下方 2026-12-02 `0010` head 描述是此前快照。用户目录现用服务端分页，角色写入需目标应用上下文检查。验证与目标环境状态见根 CHANGELOG 的 `IAM-REPAIR-20261214-01`。
+
 **迁移链口径更正（2026-12-02）：** 现行 Alembic 链仅 `backend/migrations/versions/0001`–`0010` 十个文件，单 head 为 `0010_model_test_usage`，基线表由 `0001_greenfield_iam` 建立。本文各处（含下方约定条目）出现的 `0003`–`0011`、`0016`–`0031` 等迁移名（如 `0021_resume_wallet_perms`、`0031_model_usage_reconciliation`、`0010_tenant_user_groups`）均属 2026-10-23 绿场重建前的旧链，仓库已不存在；带日期的快照保留为历史证据，约定条目的表结构以 `0001_greenfield_iam` 为准。历史验证记录在根 `CHANGELOG.md`，`docs/验收记录.md` 已不存在。
 
 **2026-10-30 resource + data permission tabs:** Catalog/grant UI is 资源权限 (sidebar-shaped menus with nested buttons/APIs) + 数据权限. New `menu.model_usage`. Nav/buttons no longer any-of legacy APIs. Non-L1 admin routes use `ensure_codes`. Isolated tests + `npm run build` + browser walkthrough in CHANGELOG. No `--更新`, no migrate, no DeerFlow.

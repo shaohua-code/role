@@ -19,6 +19,8 @@ MODEL_CAPABILITIES: tuple[str, ...] = (
     "embedding",
 )
 
+FailureCategory = Literal["credentials", "rate_limit", "timeout", "network", "provider", "quota", "unknown"]
+
 
 def _normalize_capabilities(value: list[str] | None) -> list[str] | None:
     """能力标签统一小写去空白、去重保序，并强制标准集；防止自由文本导致下游无法解释。"""
@@ -46,6 +48,7 @@ class ModelCatalogCreate(BaseModel):
     tpm_limit: int | None = Field(default=None, ge=1)
     input_cost_per_million: float | None = Field(default=None, ge=0)
     output_cost_per_million: float | None = Field(default=None, ge=0)
+    cost_currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
 
     @field_validator("capabilities")
     @classmethod
@@ -69,6 +72,7 @@ class ModelCatalogUpdate(BaseModel):
     tpm_limit: int | None = Field(default=None, ge=1)
     input_cost_per_million: float | None = Field(default=None, ge=0)
     output_cost_per_million: float | None = Field(default=None, ge=0)
+    cost_currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
 
     @field_validator("capabilities")
     @classmethod
@@ -118,8 +122,15 @@ class ModelUsageReport(BaseModel):
     input_tokens: int = Field(ge=0, le=10_000_000)
     output_tokens: int = Field(ge=0, le=10_000_000)
     outcome: str = Field(pattern=r"^(succeeded|failed)$")
+    failure_category: FailureCategory | None = None
     usage_is_estimated: bool = False
     latency_ms: int = Field(ge=0, le=86_400_000)
+
+    @model_validator(mode="after")
+    def validate_failure_category(self):
+        if self.failure_category and self.outcome != "failed":
+            raise ValueError("仅失败调用可填写失败分类")
+        return self
 
 
 class ModelUsageReservationRequest(BaseModel):
@@ -142,8 +153,15 @@ class ModelUsageSettlementRequest(BaseModel):
     input_tokens: int = Field(ge=0, le=10_000_000)
     output_tokens: int = Field(ge=0, le=10_000_000)
     outcome: str = Field(pattern=r"^(succeeded|failed)$")
+    failure_category: FailureCategory | None = None
     usage_is_estimated: bool = False
     latency_ms: int = Field(ge=0, le=86_400_000)
+
+    @model_validator(mode="after")
+    def validate_failure_category(self):
+        if self.failure_category and self.outcome != "failed":
+            raise ValueError("仅失败调用可填写失败分类")
+        return self
 
 
 class ModelUsageReviewRequest(BaseModel):
@@ -159,6 +177,7 @@ class ModelUsageReviewRequest(BaseModel):
     input_tokens: int | None = Field(default=None, ge=0, le=10_000_000)
     output_tokens: int | None = Field(default=None, ge=0, le=10_000_000)
     outcome: Literal["succeeded", "failed"] | None = None
+    failure_category: FailureCategory | None = None
     usage_is_estimated: bool = True
     latency_ms: int | None = Field(default=None, ge=0, le=86_400_000)
 
@@ -170,8 +189,10 @@ class ModelUsageReviewRequest(BaseModel):
             if self.provider_not_called:
                 raise ValueError("已调用 Provider 的请求不能选择未调用确认")
         elif any(value is not None for value in
-                 (self.input_tokens, self.output_tokens, self.outcome, self.latency_ms)):
+                 (self.input_tokens, self.output_tokens, self.outcome, self.latency_ms, self.failure_category)):
             raise ValueError("释放预留不能包含 Token 或调用结果")
         elif not self.provider_not_called:
             raise ValueError("释放前必须确认 Provider 从未被调用")
+        if self.failure_category and self.outcome != "failed":
+            raise ValueError("仅失败调用可填写失败分类")
         return self

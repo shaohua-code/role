@@ -14,6 +14,7 @@ export interface UsageModelAggregate {
   input_tokens: number
   output_tokens: number
   estimated_cost: string | null
+  cost_currency?: string | null
 }
 </script>
 
@@ -181,7 +182,7 @@ function renderDistribution(): void {
         const index = (params as { dataIndex?: number })?.dataIndex ?? 0
         const row = rows[index]
         if (!row) return ''
-        const costText = row.estimated_cost === null ? '费用未知' : `估算 ${row.estimated_cost}`
+        const costText = row.estimated_cost === null ? '费用未知或币种混合' : `估算 ${row.estimated_cost} ${row.cost_currency ?? ''}`
         return [
           `<strong>${row.model_name}</strong>`,
           `请求 ${row.requests.toLocaleString('zh-CN')} 次 · Token ${compactTokens(row.total)}`,

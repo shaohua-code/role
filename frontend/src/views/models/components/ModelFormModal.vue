@@ -25,6 +25,7 @@ interface ModelFormTarget {
   tpm_limit?: number | null
   input_cost_per_million?: number | null
   output_cost_per_million?: number | null
+  cost_currency?: string | null
 }
 
 const open = defineModel<boolean>('open', { default: false })
@@ -42,6 +43,7 @@ const form = reactive({
   key: '', provider: '', model_name: '', display_name: '', endpoint_url: '', credential_env_var: '',
   capabilities: ['chat'] as string[], rpm_limit: null as number | null, tpm_limit: null as number | null,
   input_cost_per_million: null as number | null, output_cost_per_million: null as number | null,
+  cost_currency: null as string | null,
 })
 
 // 环境变量名必须是合法标识符：字母/下划线开头，仅含字母、数字、下划线（与部署平台注入约定一致）。
@@ -68,12 +70,14 @@ watch(open, (isOpen) => {
       credential_env_var: target.credential_ref_kind === 'secret_env' ? (target.credential_env_var || '') : '',
       capabilities: [...target.capabilities], rpm_limit: target.rpm_limit ?? null, tpm_limit: target.tpm_limit ?? null,
       input_cost_per_million: target.input_cost_per_million ?? null, output_cost_per_million: target.output_cost_per_million ?? null,
+      cost_currency: target.cost_currency ?? null,
     })
   } else {
     Object.assign(form, {
       key: '', provider: '', model_name: '', display_name: '', endpoint_url: '', credential_env_var: '',
       capabilities: ['chat'], rpm_limit: null, tpm_limit: null,
       input_cost_per_million: null, output_cost_per_million: null,
+      cost_currency: null,
     })
   }
 })
@@ -99,6 +103,15 @@ async function saveModel(): Promise<void> {
     message.warning('API 密钥环境变量名不合法：字母或下划线开头，仅含字母、数字、下划线')
     return
   }
+  const currency = form.cost_currency?.trim().toUpperCase() || null
+  if (currency && !/^[A-Z]{3}$/.test(currency)) {
+    message.warning('币种请填写三位大写字母代码，例如 CNY 或 USD')
+    return
+  }
+  if ((form.input_cost_per_million != null || form.output_cost_per_million != null) && !currency) {
+    message.warning('设置价格时请填写币种')
+    return
+  }
   saving.value = true
   // 平台目录行归属由服务端指定（platform 租户）；tenant_id 不进入契约。
   const payload: Record<string, unknown> = {
@@ -108,6 +121,7 @@ async function saveModel(): Promise<void> {
     capabilities: [...form.capabilities],
     rpm_limit: form.rpm_limit, tpm_limit: form.tpm_limit,
     input_cost_per_million: form.input_cost_per_million, output_cost_per_million: form.output_cost_per_million,
+    cost_currency: currency,
   }
   // 凭证引用由环境变量名按服务端约定组装：secret://env/<变量名>，明文密钥永不入库。
   if (!isEditing.value) {
@@ -171,6 +185,7 @@ async function saveModel(): Promise<void> {
         <a-form-item label="TPM 限额（Token/分钟）"><a-input-number v-model:value="form.tpm_limit" :min="1" style="width:100%" placeholder="留空表示不限制" /></a-form-item>
         <a-form-item label="输入价格 / 百万 Token"><a-input-number v-model:value="form.input_cost_per_million" :min="0" :precision="6" style="width:100%" /></a-form-item>
         <a-form-item label="输出价格 / 百万 Token"><a-input-number v-model:value="form.output_cost_per_million" :min="0" :precision="6" style="width:100%" /></a-form-item>
+        <a-form-item label="价格币种（ISO 4217）"><a-input v-model:value="form.cost_currency" :maxlength="3" placeholder="例如 CNY 或 USD" /></a-form-item>
       </div>
 
       <!-- 04 API 密钥：只填环境变量名，服务端按 secret://env/<变量名> 解析；明文永不入库 -->

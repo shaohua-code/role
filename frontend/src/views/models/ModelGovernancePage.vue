@@ -32,7 +32,7 @@ interface ModelRecord {
   credential_env_var?: string | null; credential_ref_kind?: 'secret_env' | 'other' | null
   capabilities: string[]
   rpm_limit?: number | null; tpm_limit?: number | null; input_cost_per_million?: number | null
-  output_cost_per_million?: number | null; quota_status: 'enforced' | 'configured_only' | 'unlimited'
+  output_cost_per_million?: number | null; cost_currency?: string | null; quota_status: 'enforced' | 'configured_only' | 'unlimited'
   status: 'active' | 'disabled'; created_at?: string
   // 三级分发计数：超管视角返回已下发租户数；租户级视角返回活跃应用下发数。
   tenant_grant_count?: number; application_grant_count?: number
@@ -40,7 +40,8 @@ interface ModelRecord {
 interface UsageEvent {
   id: string; request_id: string; tenant_id: string; model_name: string; application_name: string
   user_email: string; input_tokens: number; output_tokens: number; estimated_cost?: string | null
-  outcome: 'succeeded' | 'failed'; source: 'gateway' | 'admin_reconciliation'
+  cost_currency?: string | null; failure_category?: string | null
+  outcome: 'succeeded' | 'failed'; source: 'gateway' | 'admin_reconciliation' | 'model_test'
   usage_is_estimated: boolean; latency_ms: number | null; created_at: string
 }
 interface UsageEventPage { items: UsageEvent[]; total: number; limit: number; offset: number }
@@ -52,7 +53,8 @@ interface UsageReview {
 interface UsageReviewPage { items: UsageReview[]; total: number; limit: number; offset: number }
 interface UsageSummary {
   requests: number; succeeded: number; failed: number; input_tokens: number; output_tokens: number
-  estimated_cost: string | null; unknown_cost_requests: number; estimated_usage_requests: number
+  estimated_cost: string | null; cost_currency?: string | null; mixed_currency?: boolean
+  unlabeled_cost_requests?: number; unknown_cost_requests: number; estimated_usage_requests: number
 }
 
 const props = defineProps<{ active: boolean; view: View; seedTenants?: Tenant[] }>()
@@ -65,6 +67,10 @@ const OUTCOME_FILTER_OPTIONS = [
   { value: 'succeeded', label: '成功' },
   { value: 'failed', label: '失败' },
 ]
+const FAILURE_LABELS: Record<string, string> = {
+  credentials: '凭据', rate_limit: '限流', timeout: '超时', network: '网络',
+  provider: '服务商', quota: '配额', unknown: '未分类',
+}
 // 能力标签中文映射（标准集）：表格 chip 与悬停提示共用。
 const CAPABILITY_LABELS = new Map(MODEL_CAPABILITY_OPTIONS.map(option => [option.value, option.label]))
 const CAPABILITY_HINTS = new Map(MODEL_CAPABILITY_OPTIONS.map(option => [option.value, option.hint]))
@@ -81,6 +87,7 @@ const tenantId = ref<string>()
 const catalogSearch = ref('')
 const catalogStatus = ref<'active' | 'disabled' | undefined>(undefined)
 const outcomeFilter = ref<'succeeded' | 'failed'>()
+const failureFilter = ref<string>()
 const modelFilter = ref<string>()
 const createdFrom = ref('')
 const createdTo = ref('')
@@ -117,6 +124,7 @@ const reviewTarget = ref<UsageReview | null>(null)
 const reviewForm = reactive({
   decision: 'settle' as 'settle' | 'release', reason: '', input_tokens: 0,
   output_tokens: 0, outcome: 'succeeded' as 'succeeded' | 'failed',
+  failure_category: undefined as string | undefined,
   usage_is_estimated: true, latency_ms: null as number | null, provider_not_called: false,
 })
 
@@ -157,7 +165,8 @@ const modelFilterOptions = computed(() => catalogModels.value.map(model => ({
 const estimatedCostSummary = computed(() => {
   // M4：零请求时显示占位符 —，避免统计卡里出现长短不一的文本值破坏卡片节奏
   if (summary.value.requests === 0) return '—'
-  return summary.value.estimated_cost === null ? '费用未知' : formatCostValue(summary.value.estimated_cost)
+  if (summary.value.mixed_currency) return '多币种'
+  return summary.value.estimated_cost === null ? '费用未知' : `${formatCostValue(summary.value.estimated_cost)} ${summary.value.cost_currency ?? ''}`
 })
 // P369：账本式汇总指标卡（对齐 P368 概览 01–05），大数千分位格式化；数据未加载时统一显示占位符。
 // U20：卡内不再带 01–05 编号——与节编号双体系打架，卡片回归「标签+数值」纯排版。
@@ -175,7 +184,9 @@ const usageMetricCards = computed(() => {
 // 次级审计指标（成功/失败绝对数、估算与未知费用计数）收进脚注行，保证指标卡单行 5 张与概览一致。
 const usageAuditFootnote = computed(() => {
   const count = (value: number): string => value.toLocaleString('zh-CN')
-  return `成功 ${count(summary.value.succeeded)} · 失败 ${count(summary.value.failed)} · 估算用量请求 ${count(summary.value.estimated_usage_requests)} · 未知费用请求 ${count(summary.value.unknown_cost_requests)}`
+  const currencyNote = summary.value.mixed_currency ? ' · 多币种不可合计' : ''
+  const legacyNote = summary.value.unlabeled_cost_requests ? ` · 币种未标注 ${count(summary.value.unlabeled_cost_requests)} 条` : ''
+  return `成功 ${count(summary.value.succeeded)} · 失败 ${count(summary.value.failed)} · 估算用量请求 ${count(summary.value.estimated_usage_requests)} · 未知费用请求 ${count(summary.value.unknown_cost_requests)}${currencyNote}${legacyNote}`
 })
 
 // U2 章节编号改「位置序」动态计算：无聚合数据时图表区合并为单个「02 用量与分布」空档带，
@@ -215,6 +226,7 @@ const usageColumns = [
   { title: '计量方式', dataIndex: 'usage_is_estimated', key: 'usage_is_estimated', width: 100 },
   { title: '估算费用', dataIndex: 'estimated_cost', key: 'estimated_cost', width: 110, align: 'right' as const },
   { title: '结果', dataIndex: 'outcome', key: 'outcome', width: 90 },
+  { title: '失败分类', dataIndex: 'failure_category', key: 'failure_category', width: 100 },
   { title: '延迟（毫秒）', dataIndex: 'latency_ms', key: 'latency_ms', width: 110, align: 'right' as const },
   { title: '网关请求 ID', dataIndex: 'request_id', key: 'request_id', width: 180, ellipsis: true },
 ]
@@ -244,7 +256,7 @@ function formatPricePair(record: ModelRecord): string {
   if (!hasInput && !hasOutput) return '未知'
   const input = hasInput ? formatCostValue(String(record.input_cost_per_million)) : '—'
   const output = hasOutput ? formatCostValue(String(record.output_cost_per_million)) : '—'
-  return `${input} / ${output}`
+  return `${input} / ${output} ${record.cost_currency ?? '币种未标注'}`
 }
 function capabilityLabel(code: string): string {
   return CAPABILITY_LABELS.get(code) ?? code
@@ -287,6 +299,7 @@ function appendLedgerFilters(params: URLSearchParams): void {
   if (outcomeFilter.value === 'succeeded' || outcomeFilter.value === 'failed') {
     params.set('outcome', outcomeFilter.value)
   }
+  if (failureFilter.value) params.set('failure_category', failureFilter.value)
   if (appliedCreatedFrom.value) params.set('created_from', appliedCreatedFrom.value)
   if (appliedCreatedTo.value) params.set('created_to', appliedCreatedTo.value)
 }
@@ -439,6 +452,7 @@ function openReview(record: UsageReview): void {
   Object.assign(reviewForm, {
     decision: 'settle', reason: '', input_tokens: record.reserved_input_tokens,
     output_tokens: record.reserved_output_tokens, outcome: 'succeeded',
+    failure_category: undefined,
     usage_is_estimated: true, latency_ms: null, provider_not_called: false,
   })
   reviewOpen.value = true
@@ -462,6 +476,7 @@ async function resolveReview(): Promise<void> {
   if (reviewForm.decision === 'settle') Object.assign(payload, {
     input_tokens: reviewForm.input_tokens, output_tokens: reviewForm.output_tokens,
     outcome: reviewForm.outcome, usage_is_estimated: reviewForm.usage_is_estimated,
+    failure_category: reviewForm.outcome === 'failed' ? reviewForm.failure_category : null,
     latency_ms: reviewForm.latency_ms,
   })
   try {
@@ -534,7 +549,7 @@ function deleteModel(record: ModelRecord): void {
 }
 
 watch([
-  () => props.active, () => props.view, tenantId, outcomeFilter, modelFilter, appliedCreatedFrom, appliedCreatedTo,
+  () => props.active, () => props.view, tenantId, outcomeFilter, modelFilter, appliedCreatedFrom, appliedCreatedTo, failureFilter,
 ], ([active], previous) => {
   const tenantChanged = Boolean(previous && tenantId.value !== previous[2])
   const ledgerFilterChanged = Boolean(previous && (
@@ -542,6 +557,7 @@ watch([
     || modelFilter.value !== previous[4]
     || appliedCreatedFrom.value !== previous[5]
     || appliedCreatedTo.value !== previous[6]
+    || failureFilter.value !== previous[7]
   ))
   if (tenantChanged || ledgerFilterChanged) usageEventPage.value = 1
   if (tenantChanged) {
@@ -679,7 +695,7 @@ watch([
       />
 
       <a-card class="data-card" :bordered="false">
-        <AdminTableToolbar :hint="view === 'catalog' ? '平台模型目录：超管维护并下发租户；租户/应用级视角只显示收到的模型（只读）。凭证仅保存外部引用，不回读。' : `共 ${usageEventTotal} 条模型调用账目，按时间倒序分页。结果、模型和 UTC 日期同时作用于汇总与账目，不筛选待核对队列。`">
+        <AdminTableToolbar :hint="view === 'catalog' ? '平台模型目录：超管维护并下发租户；租户/应用级视角只显示收到的模型（只读）。凭证仅保存外部引用，不回读。' : `共 ${usageEventTotal} 条模型调用账目，按时间倒序分页。结果、失败分类、模型和 UTC 日期同时作用于汇总与账目，不筛选待核对队列。`">
           <!-- 目录视图本地筛选：关键字（状态筛选由概览带承接）；数据量小，纯前端过滤即时生效 -->
           <template v-if="view === 'catalog'">
             <AdminSearchField v-model="catalogSearch" class="tenant-filter" placeholder="搜索名称 / 标识 / 提供方" />
@@ -694,6 +710,11 @@ watch([
               <span class="tenant-filter-label">结果</span>
               <a-select v-model:value="outcomeFilter" class="tenant-filter" aria-label="按调用结果筛选" placeholder="全部结果" allow-clear
                 :options="OUTCOME_FILTER_OPTIONS" />
+            </div>
+            <div class="tenant-filter-control">
+              <span class="tenant-filter-label">失败分类</span>
+              <a-select v-model:value="failureFilter" class="tenant-filter" aria-label="按失败分类筛选" placeholder="全部分类" allow-clear
+                :options="Object.entries(FAILURE_LABELS).map(([value, label]) => ({ value, label }))" />
             </div>
             <div class="tenant-filter-control">
               <span class="tenant-filter-label">模型</span>
@@ -807,10 +828,10 @@ watch([
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'created_at'">{{ new Date(record.created_at).toLocaleString() }}</template>
             <template v-else-if="column.key === 'estimated_cost'">
-              <span class="font-mono text-[12.5px] tabular-nums" :class="record.estimated_cost === null ? 'text-[var(--color-text-muted)]' : ''">{{ record.estimated_cost === null ? '未知' : formatCostValue(record.estimated_cost) }}</span>
+              <span class="font-mono text-[12.5px] tabular-nums" :class="record.estimated_cost === null || !record.cost_currency ? 'text-[var(--color-text-muted)]' : ''">{{ record.estimated_cost === null ? '未知' : `${formatCostValue(record.estimated_cost)} ${record.cost_currency ?? '币种未标注'}` }}</span>
             </template>
             <template v-else-if="column.key === 'source'">
-              <span class="text-[13px] text-[var(--color-text-secondary)]">{{ record.source === 'admin_reconciliation' ? '管理员核对' : '网关上报' }}</span>
+              <span class="text-[13px] text-[var(--color-text-secondary)]">{{ record.source === 'admin_reconciliation' ? '管理员核对' : record.source === 'model_test' ? '模型测试台' : '网关上报' }}</span>
             </template>
             <template v-else-if="column.key === 'usage_is_estimated'">
               <StatusDot :tone="record.usage_is_estimated ? 'warn' : 'ok'" :text="record.usage_is_estimated ? '估算' : '实测'" />
@@ -818,6 +839,7 @@ watch([
             <template v-else-if="column.key === 'outcome'">
               <StatusDot :tone="record.outcome === 'succeeded' ? 'ok' : 'err'" :text="record.outcome === 'succeeded' ? '成功' : '失败'" />
             </template>
+            <template v-else-if="column.key === 'failure_category'">{{ record.outcome === 'failed' ? FAILURE_LABELS[record.failure_category ?? ''] ?? '未记录' : '—' }}</template>
             <template v-else-if="column.key === 'latency_ms'">
               <span class="font-mono text-[12.5px] tabular-nums">{{ record.latency_ms ?? '—' }}</span>
             </template>
@@ -845,6 +867,7 @@ watch([
           <a-form-item label="输入 Token"><a-input-number v-model:value="reviewForm.input_tokens" :min="0" :max="10000000" style="width:100%" /></a-form-item>
           <a-form-item label="输出 Token"><a-input-number v-model:value="reviewForm.output_tokens" :min="0" :max="10000000" style="width:100%" /></a-form-item>
           <a-form-item label="调用结果"><a-select v-model:value="reviewForm.outcome" :options="[{ value: 'succeeded', label: '成功' }, { value: 'failed', label: '失败' }]" /></a-form-item>
+          <a-form-item v-if="reviewForm.outcome === 'failed'" label="失败分类"><a-select v-model:value="reviewForm.failure_category" allow-clear placeholder="选择已核实的分类" :options="Object.entries(FAILURE_LABELS).map(([value, label]) => ({ value, label }))" /></a-form-item>
           <a-checkbox v-model:checked="reviewForm.usage_is_estimated">这是估算用量</a-checkbox>
           <a-form-item label="延迟（毫秒，可留空）"><a-input-number v-model:value="reviewForm.latency_ms" :min="0" :max="86400000" style="width:100%" /></a-form-item>
         </template>

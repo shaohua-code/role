@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
@@ -382,11 +382,14 @@ def get_user_profile(user_id: UUID, actor: User = Depends(current_user),
 
 
 @router.get("/users")
-def list_users(q: str | None = None, actor: User = Depends(current_user),
-               db: Session = Depends(get_db_session)) -> list[dict]:
+def list_users(q: str | None = None,
+               limit: int = Query(default=20, ge=1, le=100),
+               offset: int = Query(default=0, ge=0),
+               actor: User = Depends(current_user),
+               db: Session = Depends(get_db_session)) -> dict:
     """按邮箱/名称模糊查询用户目录与租户数；非超管只出数据边界内（自己租户/应用）的用户。"""
     PermissionEnforcer.ensure_codes(actor, db, "menu.users", detail="缺少管理权限：menu.users")
-    stmt = select(User).order_by(User.created_at.desc()).limit(500)
+    stmt = select(User)
     if q:
         # LIKE 通配符按字面匹配，避免 %/_ 意外扩大结果集（audit.py 同口径）。
         escaped = (q[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"))
@@ -399,7 +402,7 @@ def list_users(q: str | None = None, actor: User = Depends(current_user),
     if tenant_scope is not None:
         if PermissionEnforcer.scope_at_least(actor, db, ROLE_SCOPE_TENANT):
             if not tenant_scope:
-                return []
+                return {"items": [], "total": 0, "limit": limit, "offset": offset}
             stmt = stmt.where(User.id.in_(select(TenantMembership.user_id).where(
                 TenantMembership.tenant_id.in_(tenant_scope),
                 TenantMembership.status == "active",
@@ -407,7 +410,7 @@ def list_users(q: str | None = None, actor: User = Depends(current_user),
         else:
             visible_apps = ActorVisibility.list_actor_visible_application_ids(actor, db) or set()
             if not visible_apps:
-                return []
+                return {"items": [], "total": 0, "limit": limit, "offset": offset}
             stmt = stmt.where(User.id.in_(
                 select(TenantMembership.user_id)
                 .join(RoleBinding, RoleBinding.membership_id == TenantMembership.id)
@@ -418,9 +421,15 @@ def list_users(q: str | None = None, actor: User = Depends(current_user),
                     TenantMembership.status == "active",
                 )
             ))
-    return [{"id": str(u.id), "email": u.email, "display_name": u.display_name, "status": u.status,
-             "tenant_count": db.scalar(select(func.count()).select_from(TenantMembership).where(TenantMembership.user_id == u.id)) or 0,
-            "created_at": u.created_at} for u in db.scalars(stmt).all()]
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.order_by(User.created_at.desc(), User.id.desc()).limit(limit).offset(offset)).all()
+    counts = dict(db.execute(select(TenantMembership.user_id, func.count())
+        .where(TenantMembership.user_id.in_([u.id for u in rows]))
+        .group_by(TenantMembership.user_id)).all()) if rows else {}
+    items = [{"id": str(u.id), "email": u.email, "display_name": u.display_name, "status": u.status,
+             "tenant_count": counts.get(u.id, 0),
+            "created_at": u.created_at} for u in rows]
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
 @router.post("/users", status_code=201)

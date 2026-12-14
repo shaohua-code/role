@@ -27,6 +27,7 @@ export interface VisibleModel {
   rpmLimit?: number | null
   tpmLimit?: number | null
   inputCostPerMillion?: number | null
+  costCurrency?: string | null
   outputCostPerMillion?: number | null
 }
 
@@ -162,6 +163,7 @@ export class IamAuthorizationClient {
         rpmLimit: typeof row.rpm_limit === 'number' ? row.rpm_limit : null,
         tpmLimit: typeof row.tpm_limit === 'number' ? row.tpm_limit : null,
         inputCostPerMillion: typeof row.input_cost_per_million === 'number' ? row.input_cost_per_million : null,
+        costCurrency: typeof row.cost_currency === 'string' ? row.cost_currency : null,
         outputCostPerMillion: typeof row.output_cost_per_million === 'number' ? row.output_cost_per_million : null,
       }
     })

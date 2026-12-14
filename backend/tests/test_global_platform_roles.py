@@ -18,6 +18,7 @@ from starlette.requests import Request
 from app.api.v1.admin.access_control import (
     bind_role,
     grant_permission,
+    list_role_holders,
     replace_user_role_bindings,
     unbind_role,
 )
@@ -31,6 +32,7 @@ from app.schemas.auth import AdminUserCreate
 from app.services.admin_authorization import AdminAccessGuard
 from app.services.effective_roles import EffectiveRoleResolver
 from app.services.rbac_guards import ActorVisibility
+from app.services.rbac_guards import PermissionEnforcer
 from app.services.role_provisioning import (
     L2_GRANT_NODE_CODES,
     L3_GRANT_NODE_CODES,
@@ -319,7 +321,7 @@ class GlobalPlatformRoleTests(unittest.TestCase):
         y_only = self._user("y-only")
         self._membership(y_only, self.tenant_y)
         self.db.commit()
-        emails = {row["email"] for row in list_users(actor=actor, db=self.db)}
+        emails = {row["email"] for row in list_users(limit=20, offset=0, actor=actor, db=self.db)["items"]}
         self.assertIn(actor.email, emails)
         self.assertNotIn(y_only.email, emails)
         with self.assertRaises(HTTPException) as hidden:
@@ -351,6 +353,73 @@ class GlobalPlatformRoleTests(unittest.TestCase):
         self.db.rollback()
         self.assertIsNone(self.db.scalar(select(RolePermission).where(
             RolePermission.role_id == custom.id, RolePermission.permission_id == node.id)))
+
+    def test_app_admin_cannot_write_other_tenant_application_role(self) -> None:
+        actor, _ = self._app_admin_of_tenant_x()
+        self._membership(actor, self.tenant_y)
+        other_app = self._application(self.tenant_y, "othery")
+        target = Role(tenant_id=self.tenant_y.id, application_id=other_app.id,
+                      key="other.reader", name="Other reader", status="active", scope="app")
+        permission = Permission(code="othery.read", catalog_namespace="othery",
+                                resource_type="document", scope="read", surface="business")
+        self.db.add_all([target, permission])
+        self.db.commit()
+        with self.assertRaises(HTTPException) as denied:
+            grant_permission(target.id, permission.id, self.request, None, actor=actor, db=self.db)
+        self.assertEqual(denied.exception.status_code, 403)
+        self.db.rollback()
+        self.assertIsNone(self.db.scalar(select(RolePermission.id).where(
+            RolePermission.role_id == target.id, RolePermission.permission_id == permission.id)))
+
+    def test_user_directory_pages_after_visibility_and_search(self) -> None:
+        actor = self._l3_of_tenant_x_plain_member_of_y()
+        # More than the former 500-row cap, with another tenant interleaved.
+        for number in range(505):
+            user = self._user(f"visible-{number:03d}")
+            self._membership(user, self.tenant_x)
+        hidden = self._user("hidden-directory")
+        self._membership(hidden, self.tenant_y)
+        self.db.commit()
+        first = list_users(limit=100, offset=0, actor=actor, db=self.db)
+        last = list_users(limit=100, offset=500, actor=actor, db=self.db)
+        self.assertEqual(first["total"], 506)
+        self.assertEqual(len(first["items"]), 100)
+        self.assertEqual(len(last["items"]), 6)
+        self.assertNotIn(hidden.email, {item["email"] for item in first["items"] + last["items"]})
+        found = list_users(q="visible-000", limit=20, offset=0, actor=actor, db=self.db)
+        self.assertEqual(found["total"], 1)
+        self.assertTrue(found["items"][0]["email"].startswith("visible-000-"))
+        self.assertEqual(list_users(q="hidden-directory", limit=20, offset=0,
+                                    actor=actor, db=self.db)["total"], 0)
+
+    def test_global_role_holder_list_respects_actor_tenant_boundary(self) -> None:
+        actor = self._l3_of_tenant_x_plain_member_of_y()
+        other = self._user("other-tenant-admin")
+        membership = self._membership(other, self.tenant_y)
+        self.db.add(RoleBinding(membership_id=membership.id, role_id=self.l3_role.id))
+        self.db.commit()
+        holders = list_role_holders(self.l3_role.id, actor=actor, db=self.db)
+        self.assertEqual({item["email"] for item in holders["items"]}, {actor.email})
+
+    def test_instance_management_grant_does_not_count_as_general(self) -> None:
+        actor = self._user("instance")
+        membership = self._membership(actor, self.tenant_x)
+        role = Role(tenant_id=self.tenant_x.id, key="instance-manager", name="Instance manager",
+                    status="active", scope="app")
+        permission = self.db.scalar(select(Permission).where(Permission.code == "button.roles.manage"))
+        self.db.add(role)
+        self.db.flush()
+        self.db.add_all([
+            RoleBinding(membership_id=membership.id, role_id=role.id),
+            RolePermission(role_id=role.id, permission_id=permission.id, resource_id="only-this"),
+        ])
+        self.db.commit()
+        self.assertTrue(PermissionEnforcer.user_has_management_code(
+            actor, self.db, permission.code, tenant_id=self.tenant_x.id, resource_id="only-this"))
+        self.assertFalse(PermissionEnforcer.user_has_management_code(
+            actor, self.db, permission.code, tenant_id=self.tenant_x.id))
+        self.assertFalse(PermissionEnforcer.user_has_management_code(
+            actor, self.db, permission.code, tenant_id=self.tenant_x.id, resource_id="other"))
 
     def test_app_admin_cannot_unbind_or_clear_tenant_admin_roles(self) -> None:
         """解绑/替换与任命对称：应用管理员不能摘掉或清空同租户管理员的角色。"""
