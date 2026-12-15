@@ -4,6 +4,8 @@ description: Maintain and develop the unified identity and access management pla
 metadata:
   short-description: Develop and maintain IAM project knowledge
 ---
+
+**2026-12-15 快速接入范围扩展（IAM-REFACTOR-20261215-01）** 用户授权全面改造。当前新增应用工作台开发者接入、声明同步、SDK 2.1.0、Vue SDK、CLI 和仓库内独立示例。权威需求见产品需求 §6.6，目录见 ai/04-模块导航/快速接入/导航.md。仅源码与隔离验证，无数据库迁移、生产发布或外部业务联调。
 Admin UI changes must follow the UI hard rules in docs/产品需求.md (reuse shared components; folder/index layout; related files in one folder).
 
 **2026-12-14 当前迁移状态：** 源码新增 `0011_model_cost_failure`，为模型价格/用量增加可空币种与受控失败分类；开发库已备份、恢复演练并迁移至 0011，生产库尚未执行。下方 2026-12-02 `0010` head 描述是此前快照。用户目录现用服务端分页，角色写入需目标应用上下文检查。验证与目标环境状态见根 CHANGELOG 的 `IAM-REPAIR-20261214-01`。

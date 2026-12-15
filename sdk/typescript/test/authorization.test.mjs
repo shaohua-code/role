@@ -226,7 +226,7 @@ test('checkBatch maps every requested code on the batch endpoint', async () => {
     requestUrl = String(url)
     requestBody = JSON.parse(init.body)
     return new Response(JSON.stringify({ results: {
-      'resume.read': { allowed: true, reason: 'matching_role_grant', application_id: 'client-1' },
+      'resume.read': { allowed: true, reason: 'matching_role_grant', application_id: 'client-1', data_scope: { mode: 'any_of', constraints: [{ kind: 'tenant', tenant_id: tenantId }] } },
       'resume.delete': { allowed: false, reason: 'no_matching_grant' },
     } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }
@@ -240,7 +240,7 @@ test('checkBatch maps every requested code on the batch endpoint', async () => {
     })
     assert.equal(decisions['resume.read'].allowed, true)
     assert.equal(decisions['resume.read'].application_id, 'client-1')
-    assert.equal(decisions['resume.read'].data_scope, undefined)
+    assert.equal(decisions['resume.read'].data_scope.mode, 'any_of')
     assert.equal(decisions['resume.delete'].allowed, false)
     assert.equal(decisions['resume.delete'].reason, 'no_matching_grant')
   } finally { globalThis.fetch = originalFetch }

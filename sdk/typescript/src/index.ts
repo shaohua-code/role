@@ -1,4 +1,7 @@
 export { IamAuthorizationClient, AuthorizationServiceError } from './authorization.js'
+export { createIAM } from './platform.js'
+export { loadIamSession } from './express-auth.js'
+export type { ApplicationResource, VisibleModel } from './authorization.js'
 export { compilePostgresDataScope } from './authorization.js'
 export type {
   AuthorizationDecision,

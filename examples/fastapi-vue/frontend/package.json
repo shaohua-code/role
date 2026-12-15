@@ -1,0 +1,8 @@
+{
+  "name": "iam-fastapi-vue-example",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build" },
+  "dependencies": { "vue": "^3.5.0", "@iam-platform/vue": "file:../../../sdk/vue" },
+  "devDependencies": { "vite": "^8.3.1", "typescript": "~5.7.0", "@vitejs/plugin-vue": "^6.0.9" }
+}

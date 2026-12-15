@@ -18,6 +18,7 @@ import RolesTab from './tabs/RolesTab.vue'
 import PermissionsTab from './tabs/PermissionsTab.vue'
 import MenuTab from './tabs/MenuTab.vue'
 import ModelsTab from './tabs/ModelsTab.vue'
+import DeveloperTab from './tabs/developer/index.vue'
 
 interface TenantOption {
   id: string
@@ -148,7 +149,7 @@ const tabStats = ref<{ roles: number | null, permissions: number | null, resourc
 })
 
 // R3：Tab 激活键受控——页头配权路径条要能直切 Tab，徽章激活态也需要读取当前键
-const activeTab = ref<'roles' | 'permissions' | 'menus' | 'models'>('roles')
+const activeTab = ref<'roles' | 'permissions' | 'menus' | 'models' | 'developer'>('roles')
 
 function onTabStats(key: 'roles' | 'permissions' | 'resources' | 'models', count: number): void {
   tabStats.value[key] = count
@@ -399,6 +400,9 @@ watch(() => [props.shellCatalogGeneration, props.shellApplications?.length] as c
           <!-- D4 重设计：概览计数并入 Tab 标签（小型徽标），消除「统计条胶囊与 Tab 重名」的双层混淆 -->
           <!-- R3：Tab 激活键受控（配权路径条直切）；徽章激活态反白墨底，当前 Tab 的计数一眼可辨 -->
           <a-tabs v-model:active-key="activeTab" class="ws-tabs">
+            <a-tab-pane key="developer" tab="开发者接入">
+              <DeveloperTab :active="active && activeTab === 'developer'" :application="selectedApplication" :api-prefix="apiPrefix" @changed="emit('changed')" />
+            </a-tab-pane>
             <a-tab-pane key="roles">
               <template #tab>
                 <span class="inline-flex items-center gap-1.5">

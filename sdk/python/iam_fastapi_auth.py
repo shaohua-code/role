@@ -19,15 +19,16 @@ attempt 与身份令牌只保存在业务方提供的 **服务端** SessionStore
         post_login_redirect="/",
     )
 """
-from dataclasses import asdict, dataclass
-from secrets import token_urlsafe
 import threading
 import time
+from contextlib import contextmanager, nullcontext
+from copy import deepcopy
+from dataclasses import asdict, dataclass
+from secrets import token_urlsafe
 from typing import Any, Protocol
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
-
 from iam_oidc import AuthorizationAttempt, IamOIDCClient, OIDCProtocolError
 
 _ATTEMPT_COOKIE = "iam_attempt"
@@ -63,23 +64,31 @@ class InMemorySessionStore:
     def __init__(self) -> None:
         self._entries: dict[str, tuple[dict[str, Any], float]] = {}
         self._lock = threading.Lock()
+        self._session_locks = [threading.Lock() for _ in range(64)]
+
+    @contextmanager
+    def synchronize(self, key: str):
+        """同一进程的刷新请求串行化，避免重复兑换一次性 refresh token。"""
+        lock = self._session_locks[hash(key) % len(self._session_locks)]
+        with lock:
+            yield
 
     def put(self, key: str, value: dict[str, Any], ttl_seconds: int) -> None:
         with self._lock:
             self._purge_expired()
-            self._entries[key] = (dict(value), time.time() + max(1, int(ttl_seconds)))
+            self._entries[key] = (deepcopy(value), time.time() + max(1, int(ttl_seconds)))
 
     def load(self, key: str) -> dict[str, Any] | None:
         with self._lock:
             self._purge_expired()
             entry = self._entries.get(key)
-            return dict(entry[0]) if entry else None
+            return deepcopy(entry[0]) if entry else None
 
     def take(self, key: str) -> dict[str, Any] | None:
         with self._lock:
             self._purge_expired()
             entry = self._entries.pop(key, None)
-            return dict(entry[0]) if entry else None
+            return deepcopy(entry[0]) if entry else None
 
     def delete(self, key: str) -> None:
         with self._lock:
@@ -109,15 +118,62 @@ class OidcRouteOptions:
     scopes: tuple[str, ...] = ("openid", "profile", "email")
 
 
+class IamSessionManager:
+    """读取与续期共享同一服务端会话。多实例存储须提供跨实例 synchronize 锁。"""
+
+    def __init__(self, store, oidc_client, options, *, refresh=False):
+        self.store, self.client, self.options, self.refresh = store, oidc_client, options, refresh
+        if refresh and not callable(getattr(store, "synchronize", None)):
+            raise ValueError("Automatic refresh requires a session store with synchronize(key)")
+
+    def load(self, request: Request):
+        session_id = request.cookies.get(self.options.cookie_name, "")
+        key = _session_key(session_id)
+        identity = self.store.load(key) if session_id else None
+        if not identity:
+            return None
+        tokens = identity.get("tokens", {})
+        if tokens.get("expires_at", 0) > time.time() + (30 if self.refresh else 0):
+            return identity
+        if not self.refresh or not tokens.get("refresh_token"):
+            return None
+        with self.store.synchronize(key):
+            # 锁内重读，后到请求使用已经轮换的令牌。
+            identity = self.store.load(key)
+            if not identity:
+                return None
+            tokens = identity["tokens"]
+            if tokens.get("expires_at", 0) > time.time() + 30:
+                return identity
+            from iam_oidc import OIDCIdentity, TokenSet
+            expires = identity.get("_session_expires_at", 0)
+            if expires <= time.time():
+                self.store.delete(key)
+                return None
+            try:
+                verified = OIDCIdentity(identity["subject"], identity["tenant_id"], identity.get("profile", {}),
+                                        TokenSet(**{**tokens, "scope": tuple(tokens.get("scope", []))}))
+                renewed = asdict(self.client.refresh(verified))
+                renewed["_session_expires_at"] = expires
+                self.store.put(key, renewed, max(1, int(expires - time.time())))
+                return renewed
+            except OIDCProtocolError:
+                # 轮换失败后不重试旧 refresh token，清理会话并重新登录。
+                self.store.delete(key)
+                return None
+
+
 def mount_oidc_auth(
     app: FastAPI,
     *,
     oidc_client: IamOIDCClient,
     session_store: SessionStore,
     options: OidcRouteOptions | None = None,
-) -> None:
+    refresh_session: bool = False,
+) -> IamSessionManager:
     """把 login/callback/logout/me 挂到给定 FastAPI 应用；重复调用同一应用会重复注册路由。"""
     options = options or OidcRouteOptions()
+    manager = IamSessionManager(session_store, oidc_client, options, refresh=refresh_session)
 
     def _set_cookie(response: Response, name: str, value: str, max_age: int) -> None:
         response.set_cookie(
@@ -162,15 +218,24 @@ def mount_oidc_auth(
             # 不把 Provider 拒绝细节透给浏览器；完整原因留在服务端日志（由业务方记录）。
             raise HTTPException(status_code=403, detail="OIDC login failed") from None
         session_id = token_urlsafe(32)
-        session_store.put(_session_key(session_id), asdict(identity), options.session_ttl_seconds)
+        value = asdict(identity)
+        # 默认插件无续期协调器时，会话不能超过已经验证的访问令牌寿命。
+        expiry = value.get("tokens", {}).get("expires_at", 0)
+        ttl = min(options.session_ttl_seconds, int(expiry - time.time())) if expiry else 0
+        if ttl <= 0:
+            raise HTTPException(401, "OIDC access token expired")
+        if refresh_session and value.get("tokens", {}).get("refresh_token"):
+            ttl = options.session_ttl_seconds
+        value["_session_expires_at"] = time.time() + ttl
+        session_store.put(_session_key(session_id), value, ttl)
         response = RedirectResponse(options.post_login_redirect, status_code=302)
-        _set_cookie(response, options.cookie_name, session_id, options.session_ttl_seconds)
-        response.delete_cookie(_ATTEMPT_COOKIE, path="/")
+        _set_cookie(response, options.cookie_name, session_id, ttl)
+        response.delete_cookie(_ATTEMPT_COOKIE, path="/", domain=options.cookie_domain)
         return response
 
     @app.get(options.me_path)
     def current_identity(request: Request) -> Response:
-        identity = _load_identity(request, session_store, options)
+        identity = manager.load(request)
         if identity is None:
             raise HTTPException(status_code=401, detail="No active session")
         # 绝不返回 tokens；profile 只含 IdP 发布的展示声明。
@@ -178,12 +243,14 @@ def mount_oidc_auth(
             "subject": identity["subject"],
             "tenant_id": identity["tenant_id"],
             "profile": identity.get("profile", {}),
-        })
+        }, headers={"Cache-Control": "no-store"})
 
     @app.get(options.logout_path)
     def logout(request: Request) -> Response:
         session_id = request.cookies.get(options.cookie_name, "")
-        identity = session_store.take(_session_key(session_id)) if session_id else None
+        synchronize = getattr(session_store, "synchronize", None)
+        with synchronize(_session_key(session_id)) if synchronize else nullcontext():
+            identity = session_store.take(_session_key(session_id)) if session_id else None
         if identity:
             tokens = identity.get("tokens", {})
             # 撤销失败不阻断本地登出；本地会话清理优先，撤销按 best-effort 幂等执行。
@@ -199,8 +266,10 @@ def mount_oidc_auth(
             if options.post_logout_redirect
             else JSONResponse({"ok": True})
         )
-        response.delete_cookie(options.cookie_name, path="/")
+        response.delete_cookie(options.cookie_name, path="/", domain=options.cookie_domain)
         return response
+
+    return manager
 
 
 def _load_identity(
@@ -209,4 +278,7 @@ def _load_identity(
     session_id = request.cookies.get(options.cookie_name, "")
     if not session_id:
         return None
-    return session_store.load(_session_key(session_id))
+    value = session_store.load(_session_key(session_id))
+    if value and value.get("tokens", {}).get("expires_at", 0) > time.time():
+        return value
+    return None

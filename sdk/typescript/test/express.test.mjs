@@ -57,7 +57,7 @@ function ownerScope(subject) {
 test('requirePermission maps the alias to the stable code and fills res.locals', async () => {
   const client = clientMock()
   client.require = async (_token, request) => {
-    assert.deepEqual(request, { tenantId, permissionCode: 'crm.document.read' })
+    assert.deepEqual(request, { tenantId, userSubject: iamSubject, permissionCode: 'crm.document.read' })
     return { allowed: true, reason: 'matching_role_grant' }
   }
   const iam = makeIam(client)

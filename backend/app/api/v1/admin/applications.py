@@ -25,6 +25,7 @@ from app.services.permission_namespace import (
     normalize_namespace,
     permission_matches_namespace,
     resolve_permission_namespace,
+    validate_new_application_namespace,
 )
 from app.services.admin_authorization import AdminAccessGuard
 from app.services.backchannel_logout import BackchannelLogoutService
@@ -109,6 +110,7 @@ def create_application(body: ApplicationCreate, request: Request, response: Resp
         if body.permission_namespace
         else default_namespace_from_client_id(body.client_id)
     )
+    permission_namespace = validate_new_application_namespace(db, permission_namespace)
     row = Application(tenant_id=body.tenant_id, name=body.name, client_id=body.client_id,
                       permission_namespace=permission_namespace,
                       description=body.description, redirect_uris=body.redirect_uris,

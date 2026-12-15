@@ -125,6 +125,7 @@ export function createIamExpress(options: IAMExpressOptions): {
         } else {
           decision = await options.client.require(user.accessToken, {
             tenantId: user.tenantId,
+            userSubject: user.iamSubject,
             permissionCode: code,
           })
         }

@@ -14,7 +14,7 @@ const identity = {
   subject: 'user-1',
   tenantId: 'tenant-uuid',
   profile: { email: 'user-1@example.com' },
-  tokens: { accessToken: 'at-1', refreshToken: 'rt-1', idToken: 'id-1', expiresAt: 0, scopes: [] },
+  tokens: { accessToken: 'at-1', refreshToken: 'rt-1', idToken: 'id-1', expiresAt: Math.floor(Date.now()/1000) + 600, scopes: [] },
 }
 
 function oidcMock() {

@@ -1,5 +1,7 @@
 # 前端技术与目录说明
 
+**2026-12-15 快速接入改造（IAM-REFACTOR-20261215-01）** 应用工作台新增 `tabs/developer/index.vue`，复用 CodeSample 与 AdminEmpty，显示配置检查、服务端模板、JSON 声明预览与同步。新增通用 `sdk/vue` 的 `useIAM/can/v-permission/guard`，通过业务后端读取身份和资源，不持有 IAM 密钥或令牌。
+
 **2026-12-14 源码状态（IAM-REPAIR-20261214-01）：** 用户目录使用服务端分页；模型目录价格显示币种，用量页显示并筛选受控失败分类，多币种费用不显示伪合计。Vue 类型检查、构建和 lint 已运行；开发库升级后本地 API readiness 200，登录态页面走查仍待完成。详情见根 [CHANGELOG.md](../CHANGELOG.md)。
 
 **2026-12-08 应用专属注册入口（任务 ID `REG-20261208-01`）：** 公开路由 `/register?client_id=<client_id>` 由 `App.vue` 解析，`views/auth/AuthEntry.vue` 读取该应用公开登录配置并复用两屏邮箱验证码注册；注册完成提示返回业务应用登录。应用工作台「更多 → 编辑」展示服务端注册就绪缺项，全部通过才提供复制/打开专属链接。保留现有 OIDC return_to 注册路径与 IAM 管理台登录路径；本地 DeerFlow 匿名接口已开放，浏览器实测未完成，见根 CHANGELOG。

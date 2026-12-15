@@ -1,5 +1,6 @@
 """FastAPI OIDC route plugin contract tests; the OIDC client is mocked, no network is used."""
 import unittest
+import time
 from dataclasses import dataclass, field
 from unittest.mock import Mock
 
@@ -23,7 +24,7 @@ class FakeIdentity:
     subject: str = "user-1"
     tenant_id: str = "tenant-uuid"
     profile: dict = field(default_factory=lambda: {"email": "user-1@example.com"})
-    tokens: TokenSet = field(default_factory=lambda: TokenSet(access_token="at-1", refresh_token="rt-1", id_token="id-1"))
+    tokens: TokenSet = field(default_factory=lambda: TokenSet(access_token="at-1", refresh_token="rt-1", id_token="id-1", expires_at=int(time.time()) + 600))
 
 
 class OidcAuthRouteTests(unittest.TestCase):

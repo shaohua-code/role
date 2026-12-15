@@ -38,12 +38,15 @@ class AuthorizationEvaluator:
         """用默认拒绝规则判定授权，并保留管理模拟需要的命中详情。"""
         checks: list[dict] = []
         matching_roles: list[dict] = []
+        data_scope_required: bool | None = None
 
         def record(check: str, passed: bool | None, reason: str) -> None:
             checks.append({"check": check, "passed": passed, "reason": reason})
 
         def finish(allowed: bool, reason: str, data_scope: dict | None = None) -> dict:
             decision = {"allowed": allowed, "reason": reason}
+            if allowed and data_scope_required is not None:
+                decision["data_scope_required"] = data_scope_required
             if data_scope is not None:
                 decision["data_scope"] = data_scope
             return {"decision": decision, "checks": checks, "matching_roles": matching_roles}
@@ -121,6 +124,7 @@ class AuthorizationEvaluator:
                 return finish(False, "no_effective_role_in_target_application")
             record("model", True, "model_distribution_active")
             # 下发关系即授权唯一依据：model.invoke 不再走角色授权与数据范围路径。
+            data_scope_required = False
             return finish(True, "model_distribution_grant")
 
         # 直接角色与活动用户组角色均按同一租户成员身份计算；组已停用时保留配置但不授予权限。
@@ -167,6 +171,7 @@ class AuthorizationEvaluator:
         # 绿场规则：业务权限（requires_data_scope=true）忽略调用方 include_data_scope=False，
         # 强制解析数据范围；管理面码可不带 scope 直接放行。
         permission_requires_scope = bool(matching_grants[0].requires_data_scope)
+        data_scope_required = permission_requires_scope
         if not body.include_data_scope and not permission_requires_scope:
             record("data_scope", None, "not_requested")
             return finish(True, "matching_role_grant")

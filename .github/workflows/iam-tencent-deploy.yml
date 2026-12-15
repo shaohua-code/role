@@ -106,9 +106,12 @@ jobs:
         working-directory: frontend
         run: pnpm exec vue-tsc --noEmit
 
+  sdk-verify:
+    uses: ./.github/workflows/iam-sdk.yml
+
   deploy:
     if: github.event_name == 'workflow_dispatch' || vars.IAM_AUTO_DEPLOY == 'true'
-    needs: [build, verify]
+    needs: [build, verify, sdk-verify]
     runs-on: ubuntu-latest
     environment: production
     steps:

@@ -34,7 +34,7 @@ class PermissionNamespaceUnitTests(unittest.TestCase):
         self.assertFalse(permission_matches_namespace("resume.read", "deerflow"))
 
     def test_default_namespace_from_client_id(self) -> None:
-        self.assertEqual(default_namespace_from_client_id("deerflow-web"), "deerflow")
+        self.assertEqual(default_namespace_from_client_id("deerflow-web"), "deerflow_web")
 
 
 class DefaultNamespaceHttpTests(unittest.TestCase):

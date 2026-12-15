@@ -1,0 +1,11 @@
+[
+  {"name":"business_scope","code":"demo.read","response":{"allowed":true,"reason":"matching_role_grant","data_scope_required":true,"data_scope":{"mode":"any_of","constraints":[{"kind":"tenant","tenant_id":"tenant-1"}]}},"allowed":true},
+  {"name":"missing_business_scope","code":"demo.read","response":{"allowed":true,"reason":"matching_role_grant"},"error":502},
+  {"name":"function_grant","code":"demo.open","response":{"allowed":true,"reason":"matching_role_grant","data_scope_required":false},"allowed":true},
+  {"name":"model_grant","code":"model.invoke","response":{"allowed":true,"reason":"model_distribution_grant"},"allowed":true},
+  {"name":"denied","code":"demo.read","response":{"allowed":false,"reason":"no_matching_grant"},"allowed":false},
+  {"name":"cross_tenant_scope","code":"demo.read","response":{"allowed":true,"reason":"matching_role_grant","data_scope":{"mode":"any_of","constraints":[{"kind":"tenant","tenant_id":"other"}]}},"error":502},
+  {"name":"scope_on_deny","code":"demo.read","response":{"allowed":false,"reason":"no_matching_grant","data_scope":{"mode":"any_of","constraints":[{"kind":"tenant","tenant_id":"tenant-1"}]}},"error":502},
+  {"name":"invalid_requirement","code":"demo.read","response":{"allowed":true,"reason":"matching_role_grant","data_scope_required":"false"},"error":502},
+  {"name":"null_requirement","code":"demo.read","response":{"allowed":true,"reason":"matching_role_grant","data_scope_required":null},"error":502}
+]

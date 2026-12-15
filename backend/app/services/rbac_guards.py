@@ -54,6 +54,16 @@ SENSITIVE_NODE_CODES: frozenset[str] = frozenset(BUTTON_CODES)
 
 
 class PermissionEnforcer:
+    @staticmethod
+    def ensure_data_scope_management(user, db, tenant_id):
+        """普通入口与声明同步共用数据范围写门禁，L3 与组织管理节点缺一不可。"""
+        from app.services.role_provisioning import L3_ROLE_KEY
+
+        PermissionEnforcer.ensure_codes(user, db, "button.org.manage", tenant_id=tenant_id,
+                                        detail="缺少数据范围管理权限：button.org.manage")
+        PermissionEnforcer.ensure_roles(user, db, (L3_ROLE_KEY,), tenant_id=tenant_id,
+                                        detail="数据范围仅租户管理员（L3）及以上可配置")
+
     """判权与范围门禁：节点判权（menu.*/button.*）、角色门禁与授权范围下限。"""
 
     @staticmethod

@@ -28,10 +28,10 @@ export type GuideStep = {
 
 export const HERO = {
   eyebrow: '统一身份平台 · 应用接入',
-  title: '接入，其实只有五步',
-  plain: '把账号、登录、权限判断交给平台保管，你的应用专心做业务——用户在你的界面里操作，安全的事平台兜底。',
+  title: '把登录和权限接入你的项目',
+  plain: '在应用工作台打开开发者接入，复制配置并同步权限声明，再用 SDK 连接登录、接口授权和业务数据范围。',
   cta: '打开应用工作台',
-  meta: ['不用自建账号体系', '官方 SDK 封装协议', '配置一次长期生效'],
+  meta: ['不用自建账号体系', '官方 SDK 封装协议', '声明文件同步配置'],
 }
 
 export const FACTS: GuideFact[] = [
@@ -115,11 +115,11 @@ export const STEPS: GuideStep[] = [
     points: [
       '把业务里的动作登记成权限码，例如「读文档」= crm.document.read。',
       '建角色勾上权限，再把角色发给用户；用户能做什么由角色决定。',
-      '每个权限还要说清数据范围——最常用的是「只看自己的」，不配的话判权会直接失败。',
+      '查询、修改业务数据的权限要配置数据范围。权限声明可同时创建菜单、权限和带本人范围的初始角色。',
     ],
     techTitle: '契约细节',
     techItems: [
-      '权限码必须落在该应用的 permission_namespace 内；应用侧登记固定 surface=business、requires_data_scope=true。',
+      '权限码必须属于本应用命名空间。数据操作强制范围，菜单按钮在资源树中配置，并可关联 permission_code。',
       '创建应用时系统已自动放置 app.admin 与 app.member 模板；业务角色另建，不要占用这两个模板。',
       '数据范围（RoleDataScope）在角色「应用权限 → 数据权限」配置，常用 self；缺少策略时 check 失败，原因为 data_scope_policy_missing。',
     ],
@@ -166,7 +166,7 @@ export const STEPS: GuideStep[] = [
     techTitle: '契约细节',
     techItems: [
       'tenant_id 必须等于签发令牌的租户；application_id 可省略（默认令牌对应应用），不可切换到别的应用。',
-      '通过时期望 allowed=true 且 data_scope.mode=any_of 带合法 constraints；SDK 默认超时 3 秒，失败关闭。',
+      '业务数据操作允许时带合法 data_scope；功能操作按 data_scope_required=false 处理。单次与批量结果均校验范围，SDK 默认超时 3 秒。',
       '同一用户多角色按并集合并；钉住 A 应用的角色不会进入 B 应用的 check。管理接口只用 IAM 管理会话。',
     ],
     sampleLabel: 'check',

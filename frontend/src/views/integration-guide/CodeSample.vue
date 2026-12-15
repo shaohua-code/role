@@ -62,7 +62,7 @@ onUnmounted(() => {
 
 <template>
   <figure class="mt-4 min-w-0 overflow-hidden rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-sider-bg)]">
-    <figcaption class="flex items-center justify-between gap-3 px-4 py-2">
+    <figcaption class="flex items-center justify-between gap-3 px-4 py-2 text-[var(--color-sider-text-active)]">
       <span class="font-mono text-xs text-[var(--color-sider-text)]">{{ label }}</span>
       <button
         type="button"

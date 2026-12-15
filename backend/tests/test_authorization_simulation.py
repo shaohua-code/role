@@ -70,7 +70,7 @@ class AuthorizationSimulationTests(unittest.TestCase):
     def test_matching_grant_explains_role_without_changing_live_api_shape(self) -> None:
         evaluation = AuthorizationEvaluator.evaluate_access(self.body, self.user, self.db)
 
-        self.assertEqual(evaluation["decision"], {"allowed": True, "reason": "matching_role_grant"})
+        self.assertEqual(evaluation["decision"], {"allowed": True, "reason": "matching_role_grant", "data_scope_required": False})
         self.assertEqual(evaluation["matching_roles"], [{
             "id": str(self.role.id), "key": self.role.key, "name": self.role.name,
             "application_id": None, "resource_id": None,

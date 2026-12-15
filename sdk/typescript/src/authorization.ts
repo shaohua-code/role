@@ -11,6 +11,7 @@ export interface DataScopeConstraint {
 export interface AuthorizationDecision {
   allowed: boolean
   reason: string
+  data_scope_required?: boolean
   /** Present on allowed OIDC decisions; sourced from the signed token context. */
   application_id?: string
   data_scope?: { mode: 'any_of'; constraints: DataScopeConstraint[] }
@@ -38,12 +39,13 @@ export interface AuthorizationRequest {
   userSubject?: string
   permissionCode: string
   resourceId?: string
-  /** null/undefined = auto: true for business codes, false for iam.* management codes */
+  /** null/undefined relies on mandatory server-side data scope policy. */
   includeDataScope?: boolean | null
 }
 
-/** 多码批量判定请求；批量结果不携带行级数据条件，owner-only 数据操作仍走单码 check。 */
+/** 多码批量判定请求，结果逐项保留和校验数据范围。 */
 export interface BatchAuthorizationRequest {
+  userSubject?: string
   /** tenant_id must come from a locally verified identity token/session. */
   tenantId: string
   /** IAM 服务端校验 1–32 个且不允许重复；违反时抛 AuthorizationServiceError(422)，调用方按拒绝处理。 */
@@ -76,7 +78,32 @@ export interface PostgresScopeFilter {
 
 /** Management-plane codes (iam.*) never require a row-level data_scope. */
 export function isManagementPermission(permissionCode: string): boolean {
-  return typeof permissionCode === 'string' && permissionCode.startsWith('iam.')
+  return typeof permissionCode === 'string' && ['menu.', 'button.', 'platform.', 'rbac.', 'org.', 'app.', 'ops.', 'iam.'].some(prefix => permissionCode.startsWith(prefix))
+}
+
+function decodeDecision(value: unknown, code: string, tenantId: string, subject?: string, includeScope = false): AuthorizationDecision {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AuthorizationServiceError(502, 'IAM returned an invalid authorization decision')
+  const result = value as Record<string, unknown>
+  if (typeof result.allowed !== 'boolean' || typeof result.reason !== 'string'
+      || (result.data_scope_required !== undefined && typeof result.data_scope_required !== 'boolean')) {
+    throw new AuthorizationServiceError(502, 'IAM returned an invalid authorization decision')
+  }
+  const modelGrant = code === 'model.invoke' && result.reason === 'model_distribution_grant'
+  const required = result.data_scope_required ?? !(isManagementPermission(code) || modelGrant)
+  if (result.allowed && result.reason === 'data_scope_policy_missing') throw new AuthorizationServiceError(502, 'IAM returned data_scope_policy_missing with an allow decision')
+  let scope: AuthorizationDecision['data_scope']
+  if (result.data_scope !== undefined && result.data_scope !== null) {
+    if (!result.allowed) throw new AuthorizationServiceError(502, 'IAM returned an unexpected data scope')
+    scope = validateDataScope(result.data_scope, tenantId, subject)
+  } else if (result.allowed && (required || (includeScope && !modelGrant))) {
+    throw new AuthorizationServiceError(502, 'IAM omitted the required data scope')
+  }
+  if (result.application_id !== undefined && (typeof result.application_id !== 'string' || !result.application_id.trim())) throw new AuthorizationServiceError(502, 'IAM returned an invalid application context')
+  return { allowed: result.allowed, reason: result.reason,
+    ...(scope ? { data_scope: scope } : {}),
+    ...(result.application_id ? { application_id: result.application_id as string } : {}),
+    ...(typeof result.data_scope_required === 'boolean' ? { data_scope_required: result.data_scope_required } : {}),
+  }
 }
 
 export class AuthorizationServiceError extends Error {
@@ -98,6 +125,7 @@ export class IamAuthorizationClient {
   private readonly endpoint: string
   private readonly batchEndpoint: string
   private readonly modelsEndpoint: string
+  private readonly resourcesEndpoint: string
   private readonly applicationId?: string
   private readonly timeoutMilliseconds: number
 
@@ -110,6 +138,7 @@ export class IamAuthorizationClient {
     this.endpoint = `${base}/api/v1/authorization/check`
     this.batchEndpoint = `${base}/api/v1/authorization/check-batch`
     this.modelsEndpoint = `${base}/api/v1/authorization/my-models`
+    this.resourcesEndpoint = `${base}/api/v1/authorization/my-resources`
     this.applicationId = applicationId
     this.timeoutMilliseconds = timeoutMilliseconds
   }
@@ -171,10 +200,9 @@ export class IamAuthorizationClient {
 
   async check(accessToken: string, request: AuthorizationRequest): Promise<AuthorizationDecision> {
     if (!accessToken) throw new Error('An end-user OIDC access token is required')
-    const management = isManagementPermission(request.permissionCode)
     const explicitInclude = request.includeDataScope === true
     const effectiveInclude = request.includeDataScope === undefined || request.includeDataScope === null
-      ? !management
+      ? false
       : Boolean(request.includeDataScope)
     const verifiedUserSubject = request.userSubject
     if (explicitInclude && (!verifiedUserSubject || !verifiedUserSubject.trim())) {
@@ -216,50 +244,18 @@ export class IamAuthorizationClient {
     } finally {
       clearTimeout(timeout)
     }
-    if (!decision || typeof decision !== 'object' || Array.isArray(decision)) {
-      throw new AuthorizationServiceError(502, 'IAM returned an invalid authorization decision')
-    }
-    const result = decision as Record<string, unknown>
-    if (typeof result.allowed !== 'boolean' || typeof result.reason !== 'string') {
-      throw new AuthorizationServiceError(502, 'IAM returned an invalid authorization decision')
-    }
-    let dataScope: AuthorizationDecision['data_scope'] = undefined
-    if (result.reason === 'data_scope_policy_missing' && result.allowed) {
-      throw new AuthorizationServiceError(502, 'IAM returned data_scope_policy_missing with an allow decision')
-    }
-    if (result.data_scope !== undefined && result.data_scope !== null) {
-      if (!result.allowed) {
-        throw new AuthorizationServiceError(502, 'IAM returned an unexpected data scope')
-      }
-      // Greenfield 2.0: accept forced business scopes; skip owner equality when userSubject omitted.
-      dataScope = validateDataScope(result.data_scope, request.tenantId, verifiedUserSubject ?? undefined)
-    } else if (result.allowed && (!management || effectiveInclude)) {
-      throw new AuthorizationServiceError(502, 'IAM omitted the required data scope')
-    }
-    const applicationId = result.application_id
-    if (applicationId !== undefined && (typeof applicationId !== 'string' || !applicationId.trim())) {
-      throw new AuthorizationServiceError(502, 'IAM returned an invalid application context')
-    }
-    return {
-      allowed: result.allowed,
-      reason: result.reason,
-      ...(applicationId ? { application_id: applicationId } : {}),
-      ...(dataScope ? { data_scope: dataScope } : {}),
-    }
+    return decodeDecision(decision, request.permissionCode, request.tenantId, verifiedUserSubject, explicitInclude)
   }
 
   async require(accessToken: string, request: AuthorizationRequest): Promise<AuthorizationDecision> {
     const decision = await this.check(accessToken, request)
     if (!decision.allowed) throw new AuthorizationServiceError(403, `Permission denied: ${decision.reason}`)
-    if (!isManagementPermission(request.permissionCode) && decision.data_scope === undefined) {
-      throw new AuthorizationServiceError(502, 'IAM omitted the required data scope')
-    }
     return decision
   }
 
   /**
    * 同租户多权限码一次判定；每个码的语义与逐个调用 check() 完全一致。
-   * 适合菜单/按钮权限快照；结果不携带行级数据条件，owner-only 数据操作仍走单码 check。
+   * 每项响应保留并校验数据范围，userSubject 来自可信服务端会话。
    */
   async checkBatch(accessToken: string, request: BatchAuthorizationRequest): Promise<Record<string, AuthorizationDecision>> {
     if (!accessToken) throw new Error('An end-user OIDC access token is required')
@@ -324,13 +320,46 @@ export class IamAuthorizationClient {
       if (applicationId !== undefined && (typeof applicationId !== 'string' || !applicationId.trim())) {
         throw new AuthorizationServiceError(502, 'IAM returned an invalid application context')
       }
-      decisions[code] = {
-        allowed: entry.allowed,
-        reason: entry.reason,
-        ...(applicationId ? { application_id: applicationId } : {}),
-      }
+      decisions[code] = decodeDecision(entry, code, request.tenantId, request.userSubject)
     }
     return decisions
+  }
+
+  async listMyResources(accessToken: string, clientId: string): Promise<ApplicationResource[]> {
+    if (!accessToken || !clientId) throw new Error('An access token and clientId are required')
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), this.timeoutMilliseconds)
+    try {
+      const response = await fetch(`${this.resourcesEndpoint}?client_id=${encodeURIComponent(clientId)}`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: controller.signal })
+      if (!response.ok) throw new AuthorizationServiceError(response.status, 'IAM rejected the resource request')
+      let result: unknown
+      try { result = await response.json() } catch { throw new AuthorizationServiceError(controller.signal.aborted ? 503 : 502, 'IAM returned invalid resources') }
+      validateResources(result)
+      return result as ApplicationResource[]
+    } catch (error) {
+      if (error instanceof AuthorizationServiceError) throw error
+      throw new AuthorizationServiceError(503, 'IAM resource service is unavailable')
+    } finally { clearTimeout(timer) }
+  }
+
+  async requireModel(accessToken: string, tenantId: string, modelId: string): Promise<AuthorizationDecision> {
+    return this.require(accessToken, { tenantId, permissionCode: 'model.invoke', resourceId: modelId })
+  }
+}
+
+export interface ApplicationResource {
+  code: string
+  name: string
+  resource_type: 'menu' | 'button' | 'data_rule'
+  path?: string | null
+  children: ApplicationResource[]
+}
+
+function validateResources(nodes: unknown, depth = 0): void {
+  if (!Array.isArray(nodes) || depth > 64) throw new AuthorizationServiceError(502, 'IAM returned invalid resources')
+  for (const item of nodes) {
+    if (!item || typeof item !== 'object' || typeof item.code !== 'string' || !['menu', 'button', 'data_rule'].includes(item.resource_type)) throw new AuthorizationServiceError(502, 'IAM returned invalid resources')
+    validateResources(item.children ?? [], depth + 1)
   }
 }
 

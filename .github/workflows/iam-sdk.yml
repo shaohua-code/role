@@ -1,0 +1,47 @@
+name: IAM SDK contracts
+
+on:
+  workflow_call:
+  pull_request:
+  push:
+    paths:
+      - 'sdk/**'
+      - 'backend/app/**'
+      - 'backend/tests/**'
+      - '.github/workflows/iam-sdk.yml'
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install build './sdk/python[fastapi,oidc,sqlalchemy,cli]' httpx
+      - run: python -m unittest discover -s sdk/python -p 'test_iam_*.py'
+      - run: python -m build sdk/python --wheel --outdir dist
+      - name: Verify installed wheel outside source checkout
+        run: |
+          python -m venv /tmp/iam-sdk-check
+          /tmp/iam-sdk-check/bin/python -m pip install --no-deps dist/*.whl
+          cd /tmp
+          /tmp/iam-sdk-check/bin/python -c "import iam_authorization, iam_permission_sync, iam_cli"
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - run: pnpm install --frozen-lockfile
+        working-directory: sdk/typescript
+      - run: pnpm run build && pnpm test
+        working-directory: sdk/typescript
+      - run: npm ci
+        working-directory: sdk/vue
+      - run: npm run build && node --test test/*.test.mjs
+        working-directory: sdk/vue

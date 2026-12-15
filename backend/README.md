@@ -1,5 +1,7 @@
 # 后端技术、目录与接口说明
 
+**2026-12-15 快速接入改造（IAM-REFACTOR-20261215-01）** 新增 `application_integration` schema/service/admin router，并复用到 tenant-admin。声明差异预览、指纹校验、原子新增和审计沿用应用与角色节点门禁。数据范围写入口和声明同步复用 `PermissionEnforcer.ensure_data_scope_management` 的 L3 + 组织节点门禁。业务判权声明 `data_scope_required`，由权威权限记录推导。无数据库迁移。
+
 **2026-12-14 源码状态（IAM-REPAIR-20261214-01）：** `/admin/users` 返回 `items/total/limit/offset`；角色写入按目标应用上下文判权，省略资源 ID 的管理码检查只匹配通用授权。`0011_model_cost_failure` 为模型目录/账目新增可空币种与失败分类；历史行不回填。开发库已备份、恢复演练并迁移到 0011，API readiness 200；生产库尚未迁移。完整结果见根 [CHANGELOG.md](../CHANGELOG.md)。
 
 **2026-12-08 应用注册就绪检查（任务 ID `REG-20261208-01`）：** `GET /api/v1/admin/applications/{id}/registration-readiness`（同一路由也挂在 `tenant-admin`）要求当前应用管理权限，仅返回逐项布尔状态，不暴露密钥；公开注册端点仍独立复核全部条件。指定 client 可通过显式部署配置使用无独立协议过渡模式，审计标记 `policy_mode=none`，不生成同意记录；本地 DeerFlow 已开放，生产未发布。未修改 schema 或迁移，验证见根 CHANGELOG。

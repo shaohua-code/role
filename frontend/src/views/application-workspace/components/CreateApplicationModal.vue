@@ -57,11 +57,12 @@ const rules = {
   description: [{ max: 500, message: '说明不能超过 500 个字符', trigger: 'blur' }],
 }
 
-// 与后端 default_namespace_from_client_id 对齐：取 Client ID 首段分隔符前的字母数字段
+// 完整客户端标识生成独立命名空间，与后端新增应用校验对齐。
 function defaultNamespaceFromClientId(clientId: string): string {
   const raw = clientId.trim()
   if (!raw) return ''
-  const segment = raw.split(/[._-]/)[0]?.toLowerCase() || ''
+  let segment = raw.replace(/[._-]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase().slice(0, 100)
+  if (['platform', 'rbac', 'org', 'app', 'ops', 'menu', 'button', 'iam', 'model'].includes(segment)) segment += '_app'
   return /^[a-z0-9][a-z0-9._-]{0,99}$/.test(segment) ? segment : ''
 }
 
@@ -185,7 +186,7 @@ watch(open, isOpen => {
         <a-input v-model:value="form.client_id" :maxlength="160" />
       </a-form-item>
       <a-form-item label="权限命名空间" required>
-        <a-input v-model:value="form.permission_namespace" :maxlength="100" placeholder="默认随 Client ID 首段推导，创建后不可修改" />
+        <a-input v-model:value="form.permission_namespace" :maxlength="100" placeholder="默认使用完整 Client ID，创建后不可修改" />
       </a-form-item>
       <a-form-item label="登录回调地址（每行一个，最多 20 个）" required>
         <a-textarea v-model:value="form.redirect_uris" :rows="4" placeholder="https://app.example.com/auth/callback" />

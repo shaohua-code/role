@@ -7,6 +7,12 @@ frontend/node_modules/
 frontend/dist/
 sdk/typescript/node_modules/
 sdk/typescript/dist/
+sdk/vue/node_modules/
+sdk/vue/dist/
+sdk/python/build/
+sdk/python/*.egg-info/
+examples/*/frontend/node_modules/
+examples/*/frontend/dist/
 secure-backups/
 __pycache__/
 *.py[cod]

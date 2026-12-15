@@ -22,7 +22,7 @@ owner 行级过滤校验和统一错误映射；它不验签 token、不连接�
 
     @app.get("/documents/{document_id}")
     def read_documents(user: IAMUserContext = Depends(iam.require_permission("document.read", owner_only=True))):
-        # user.local_user_id 可直接用于 owner 过滤查询。
+        # result.user.local_user_id 可直接用于 owner 过滤查询。
         ...
 
     # 管理台 / 粗粒度入口主推角色门禁（会话需带 role_keys）：
@@ -117,7 +117,7 @@ class IAMFastAPI:
                         local_user_id=resolved,
                     )
                 else:
-                    decision = self.client.require(user.access_token, user.tenant_id, code)
+                    decision = self.client.require(user.access_token, user.tenant_id, code, subject_id=user.subject_id)
             except AuthorizationServiceError as exc:
                 raise _http_error(exc) from None
             return PermissionDecision(decision, user)

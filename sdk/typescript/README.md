@@ -1,4 +1,23 @@
-> ⚠️ **非本阶段产品路径**：SDK 供集成方参考，管理台日常配权不依赖此目录；示例已归档 `docs/_archive/examples`。
+# Node.js IAM SDK 2.1.0
+
+当前推荐 `createIAM({oidc,apiUrl,sessionStore,permissionMap})`。调用 `initApp(app)` 注册登录、回调、退出、用户与资源路由，然后使用 `requirePermission/currentUser`。统一入口会自动协调刷新，同一会话的存储 `synchronize(key, operation)` 必须提供共享互斥。内存实现供单进程开发。基础 `mountOidcAuth` 未启用刷新时会话随 access token 到期。
+
+`checkBatch` 现在保留并校验每项 data_scope，可传 userSubject 验证 owner。`data_scope_required` 由后端权威权限记录声明，模型调用使用 `requireModel`，资源树使用 `listMyResources`。缺少范围的业务数据授权仍拒绝。Vue 项目使用独立 [Vue SDK](../vue/README.md)。
+
+```ts
+import { createIAM, InMemoryIamSessionStore } from '@iam-platform/authorization-client'
+const iam = createIAM({
+  oidc: { issuer: process.env.IAM_ISSUER!, clientId: process.env.IAM_CLIENT_ID!, clientSecret: process.env.IAM_CLIENT_SECRET!, redirectUri: process.env.IAM_REDIRECT_URI! },
+  apiUrl: process.env.IAM_API_URL!,
+  sessionStore: new InMemoryIamSessionStore(),
+  permissionMap: { 'document.read': 'demo.document.read' },
+})
+iam.initApp(app)
+app.get('/documents', iam.requirePermission('document.read'), handler)
+```
+
+本地构建使用 `pnpm install --frozen-lockfile`、`pnpm run build`，测试使用 `pnpm test`。当前未发布到 npm。下方底层接口示例继续适用，统一入口已封装会话连接。
+
 
 
  > **门禁：** 管理台/粗粒度入口主推角色（后端 
@@ -17,7 +36,7 @@ equirePermission + data_scope。详见仓库 docs/plan-frontend-codes-backend-ro
 
 When `includeDataScope` is `true` and IAM allows the request, pass `tenantId` and `userSubject` from the server's locally verified IAM OIDC session. `userSubject` must be the IAM token's `sub`, not the business product's local user primary key. The client does not send `userSubject` to IAM; it requires a non-empty `any_of` constraint set, checks every branch's `tenant_id` against the verified tenant, checks every `owner.user_id` against the verified IAM subject, accepts only known constraint kinds and their fixed field names, and returns a normalized allow-listed scope. Missing local identity, malformed, empty, cross-tenant, other-subject or unknown scope data fail closed (`Error` before the request or `AuthorizationServiceError(502)` for malformed IAM responses). An empty `organization_ids` list means no rows and must remain an empty match set in the business query.
 
-`checkBatch(accessToken, request)` calls `POST /api/v1/authorization/check-batch` to decide multiple permission codes of the same tenant in one request; every code follows exactly the same decision semantics as `check()`, and the result is a `Record<string, AuthorizationDecision>` keyed by the requested code. The batch result never carries row-level data conditions, so owner-only data operations must still go through `check` with `includeDataScope: true`. IAM validates 1–32 unique codes server-side; a violation surfaces as `AuthorizationServiceError(422)` and must be treated as a denial. A missing code, malformed decision, or invalid `application_id` in the response fails closed with `AuthorizationServiceError(502)`.
+`checkBatch(accessToken, request)` calls `POST /api/v1/authorization/check-batch` to decide multiple permission codes of the same tenant in one request; every code follows exactly the same decision semantics as `check()`, and the result is a `Record<string, AuthorizationDecision>` keyed by the requested code. The batch result retains and validates row-level data conditions, so owner-only data operations must still go through `check` with `includeDataScope: true`. IAM validates 1–32 unique codes server-side; a violation surfaces as `AuthorizationServiceError(422)` and must be treated as a denial. A missing code, malformed decision, or invalid `application_id` in the response fails closed with `AuthorizationServiceError(502)`.
 
 ```ts
 import { IamAuthorizationClient, compilePostgresDataScope } from './src/index.js'

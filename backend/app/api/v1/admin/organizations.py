@@ -553,14 +553,7 @@ def _require_data_scope_write_access(actor: User, tenant_id: UUID, db: Session) 
     PermissionEnforcer.ensure_codes 与 PermissionEnforcer.ensure_roles 双条件互为纵深防御：应用级即便被手工扩权
     挂上 button.org.manage 节点，也会因缺少 L3 tenant.admin 角色被拒（403）。
     """
-    PermissionEnforcer.ensure_codes(
-        actor, db, ORGANIZATION_MANAGE, tenant_id=tenant_id,
-        detail="缺少数据范围管理权限：button.org.manage",
-    )
-    PermissionEnforcer.ensure_roles(
-        actor, db, (L3_ROLE_KEY,), tenant_id=tenant_id,
-        detail="数据范围仅租户管理员（L3）及以上可配置",
-    )
+    PermissionEnforcer.ensure_data_scope_management(actor, db, tenant_id)
 
 
 def _sync_data_scope_leaf_grants(db: Session, role: Role, policies: list[RoleDataScopeItem]) -> int:

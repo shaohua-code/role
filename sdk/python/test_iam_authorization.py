@@ -44,7 +44,7 @@ class IamAuthorizationClientTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer access-token")
         self.assertEqual(json.loads(request.data), {
             "tenant_id": "tenant-uuid", "application_id": "app-uuid",
-            "permission_code": "resume.read", "include_data_scope": True,
+            "permission_code": "resume.read", "include_data_scope": False,
         })
 
     @patch("iam_authorization.urlopen")
@@ -113,7 +113,7 @@ class IamAuthorizationClientTests(unittest.TestCase):
     @patch("iam_authorization.urlopen")
     def test_check_batch_maps_every_requested_code_and_keeps_single_check_contract(self, open_url) -> None:
         open_url.return_value = _Response({"results": {
-            "resume.read": {"allowed": True, "reason": "matching_role_grant", "application_id": "app-uuid"},
+            "resume.read": {"allowed": True, "reason": "matching_role_grant", "application_id": "app-uuid", "data_scope": {"mode":"any_of", "constraints":[{"kind":"tenant", "tenant_id":"tenant-uuid"}]}},
             "resume.delete": {"allowed": False, "reason": "no_matching_grant"},
         }})
         decisions = self.client.check_batch("access-token", "tenant-uuid", ["resume.read", "resume.delete"])
@@ -126,7 +126,7 @@ class IamAuthorizationClientTests(unittest.TestCase):
         })
         self.assertTrue(decisions["resume.read"].allowed)
         self.assertEqual(decisions["resume.read"].application_id, "app-uuid")
-        self.assertIsNone(decisions["resume.read"].data_scope)
+        self.assertEqual(decisions["resume.read"].data_scope["mode"], "any_of")
         self.assertFalse(decisions["resume.delete"].allowed)
         self.assertEqual(decisions["resume.delete"].reason, "no_matching_grant")
 

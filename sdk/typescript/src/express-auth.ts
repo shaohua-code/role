@@ -16,7 +16,7 @@
  *     options: { postLoginRedirect: '/' },
  *   })
  */
-import type { IamOIDCClient } from './oidc.js'
+import type { IamOIDCClient, IamIdentity } from './oidc.js'
 
 /** Web Crypto 生成 URL-safe 随机标识；与包内其余模块一致，不引入 Node 专属类型。 */
 function randomToken(): string {
@@ -34,21 +34,31 @@ export interface IAMAuthSessionStore {
   /** 原子取出并删除；用于一次性 attempt，重复消费必须失败。 */
   take(key: string): Record<string, unknown> | null
   delete(key: string): void
+  /** 生产多实例存储须在共享存储层实现互斥，覆盖刷新与退出。 */
+  synchronize?<T>(key: string, operation: () => Promise<T>): Promise<T>
 }
 
 /** 线程安全的进程内存储；仅用于本地开发与测试，不提供跨实例共享或持久化。 */
 export class InMemoryIamSessionStore implements IAMAuthSessionStore {
   private readonly entries = new Map<string, { value: Record<string, unknown>; expiresAt: number }>()
+  private readonly locks = new Map<string, Promise<unknown>>()
+
+  async synchronize<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.locks.get(key) ?? Promise.resolve()
+    const next = previous.catch(() => {}).then(operation)
+    this.locks.set(key, next)
+    try { return await next } finally { if (this.locks.get(key) === next) this.locks.delete(key) }
+  }
 
   put(key: string, value: Record<string, unknown>, ttlSeconds: number): void {
     this.purgeExpired()
-    this.entries.set(key, { value: { ...value }, expiresAt: Date.now() + Math.max(1, Math.floor(ttlSeconds)) * 1000 })
+    this.entries.set(key, { value: structuredClone(value), expiresAt: Date.now() + Math.max(1, Math.floor(ttlSeconds)) * 1000 })
   }
 
   load(key: string): Record<string, unknown> | null {
     this.purgeExpired()
     const entry = this.entries.get(key)
-    return entry ? { ...entry.value } : null
+    return entry ? structuredClone(entry.value) : null
   }
 
   take(key: string): Record<string, unknown> | null {
@@ -56,7 +66,7 @@ export class InMemoryIamSessionStore implements IAMAuthSessionStore {
     const entry = this.entries.get(key)
     if (!entry) return null
     this.entries.delete(key)
-    return { ...entry.value }
+    return structuredClone(entry.value)
   }
 
   delete(key: string): void {
@@ -106,6 +116,7 @@ export interface IAMAuthCookieOptions {
 
 /** 最小响应结构；兼容 Express 的 Response。 */
 export interface IAMAuthResponse {
+  setHeader?(name: string, value: string): unknown
   cookie(name: string, value: string, options?: IAMAuthCookieOptions): unknown
   clearCookie(name: string, options?: IAMAuthCookieOptions): unknown
   redirect(url: string): unknown
@@ -116,7 +127,20 @@ export interface IAMAuthApp {
   get(path: string, handler: (req: IAMAuthRequest, res: IAMAuthResponse) => void | Promise<void>): unknown
 }
 
+export function loadIamSession(req: IAMAuthRequest, store: IAMAuthSessionStore, cookieName = 'iam_session'): {
+  accessToken: string; tenantId: string; iamSubject: string
+} {
+  const sessionId = parseCookies(req.headers.cookie)[cookieName]
+  const identity = sessionId ? store.load(sessionKey(sessionId)) : null
+  const tokens = identity?.tokens as { accessToken?: string; expiresAt?: number } | undefined
+  if (!identity || !tokens?.accessToken || !tokens.expiresAt || tokens.expiresAt <= Date.now() / 1000) {
+    throw Object.assign(new Error('No active session'), { statusCode: 401, status: 401 })
+  }
+  return { accessToken: tokens.accessToken, tenantId: String(identity.tenantId), iamSubject: String(identity.subject) }
+}
+
 interface MountedOidcClient {
+  refresh?(identity: IamIdentity): Promise<IamIdentity>
   createAuthorizationRequest(scopes?: string[]): Promise<{ authorizationUrl: string; state: string; nonce: string; codeVerifier: string; scopes: string[] }>
   completeLogin(callbackUrl: string, attempt: { authorizationUrl: string; state: string; nonce: string; codeVerifier: string; scopes: string[] }): Promise<{ subject: string; tenantId: string; profile: Record<string, unknown>; tokens: Record<string, unknown> }>
   revokeRefreshToken(refreshToken: string): Promise<void>
@@ -162,15 +186,45 @@ export function mountOidcAuth(
     oidcClient: IamOIDCClient | MountedOidcClient
     sessionStore: IAMAuthSessionStore
     routeOptions?: OidcRouteOptions
+    refreshSession?: boolean
   },
-): void {
+): { loadIdentity: (req: IAMAuthRequest) => Promise<Record<string, unknown> | null> } {
   const oidcClient = options.oidcClient as MountedOidcClient
   const store = options.sessionStore
   const config = options.routeOptions ?? {}
   const cookieName = config.cookieName ?? 'iam_session'
+  const attemptCookieName = config.attemptCookieName ?? ATTEMPT_COOKIE
   const sessionTtlSeconds = config.sessionTtlSeconds ?? 8 * 3600
   const attemptTtlSeconds = config.attemptTtlSeconds ?? 600
   const postLoginRedirect = config.postLoginRedirect ?? '/'
+  if (options.refreshSession && (!store.synchronize || !oidcClient.refresh)) throw new Error('Automatic refresh requires a synchronized session store and refresh client')
+  const loadIdentity = async (req: IAMAuthRequest): Promise<Record<string, unknown> | null> => {
+    const id = parseCookies(req.headers.cookie)[cookieName]
+    const key = sessionKey(id ?? '')
+    let identity = id ? store.load(key) : null
+    if (!identity) return null
+    let tokens = identity.tokens as { expiresAt?: number, refreshToken?: string }
+    if ((tokens.expiresAt ?? 0) > Date.now() / 1000 + (options.refreshSession ? 30 : 0)) return identity
+    if (!options.refreshSession || !tokens.refreshToken) return null
+    return store.synchronize!(key, async () => {
+      identity = store.load(key)
+      if (!identity) return null
+      tokens = identity.tokens as typeof tokens
+      if ((tokens.expiresAt ?? 0) > Date.now() / 1000 + 30) return identity
+      const expiry = Number(identity._sessionExpiresAt)
+      if (!Number.isFinite(expiry) || expiry <= Date.now() / 1000) { store.delete(key); return null }
+      try {
+        const renewed = await oidcClient.refresh!(identity as unknown as IamIdentity)
+        const value = { ...renewed, _sessionExpiresAt: expiry }
+        store.put(key, value, Math.max(1, Math.floor(expiry - Date.now() / 1000)))
+        return value
+      } catch (error) {
+        store.delete(key)
+        if (!isOidcProtocolError(error)) throw error
+        return null
+      }
+    })
+  }
   const cookieBase: IAMAuthCookieOptions = {
     httpOnly: true,
     sameSite: 'lax',
@@ -183,12 +237,12 @@ export function mountOidcAuth(
     const attempt = await oidcClient.createAuthorizationRequest(config.scopes ?? ['openid', 'profile', 'email'])
     const attemptId = randomToken()
     store.put(attemptKey(attemptId), { ...attempt }, attemptTtlSeconds)
-    res.cookie(ATTEMPT_COOKIE, attemptId, { ...cookieBase, maxAge: attemptTtlSeconds * 1000 })
+    res.cookie(attemptCookieName, attemptId, { ...cookieBase, maxAge: attemptTtlSeconds * 1000 })
     res.redirect(attempt.authorizationUrl)
   })
 
   app.get(config.callbackPath ?? '/auth/callback', async (req, res) => {
-    const attemptId = parseCookies(req.headers.cookie)[ATTEMPT_COOKIE] ?? ''
+    const attemptId = parseCookies(req.headers.cookie)[attemptCookieName] ?? ''
     // 无 attempt Cookie 意味着流程未从 /auth/login 发起或已被消费，直接拒绝。
     if (!attemptId) return respond(res, 403, 'OIDC login attempt missing or expired')
     const rawAttempt = store.take(attemptKey(attemptId))
@@ -213,15 +267,19 @@ export function mountOidcAuth(
       throw error
     }
     const sessionId = randomToken()
-    store.put(sessionKey(sessionId), { ...identity }, sessionTtlSeconds)
-    res.cookie(cookieName, sessionId, { ...cookieBase, maxAge: sessionTtlSeconds * 1000 })
-    res.clearCookie(ATTEMPT_COOKIE, { path: '/' })
+    const expiresAt = Number(identity.tokens.expiresAt)
+    let ttl = Math.min(sessionTtlSeconds, Math.floor(expiresAt - Date.now() / 1000))
+    if (!Number.isFinite(ttl) || ttl <= 0) return respond(res, 401, 'OIDC access token expired')
+    if (options.refreshSession && identity.tokens.refreshToken) ttl = sessionTtlSeconds
+    store.put(sessionKey(sessionId), { ...identity, _sessionExpiresAt: Date.now() / 1000 + ttl }, ttl)
+    res.cookie(cookieName, sessionId, { ...cookieBase, maxAge: ttl * 1000 })
+    res.clearCookie(attemptCookieName, { path: '/', domain: config.cookieDomain ?? undefined })
     res.redirect(postLoginRedirect)
   })
 
   app.get(config.mePath ?? '/auth/me', async (req, res) => {
-    const sessionId = parseCookies(req.headers.cookie)[cookieName] ?? ''
-    const identity = sessionId ? store.load(sessionKey(sessionId)) : null
+    res.setHeader?.('Cache-Control', 'no-store')
+    const identity = await loadIdentity(req)
     if (!identity) return respond(res, 401, 'No active session')
     // 绝不返回 tokens；profile 只含 IdP 发布的展示声明。
     res.status(200).json({
@@ -233,7 +291,9 @@ export function mountOidcAuth(
 
   app.get(config.logoutPath ?? '/auth/logout', async (req, res) => {
     const sessionId = parseCookies(req.headers.cookie)[cookieName] ?? ''
-    const identity = sessionId ? store.take(sessionKey(sessionId)) : null
+    const identity = sessionId ? (store.synchronize
+      ? await store.synchronize(sessionKey(sessionId), async () => store.take(sessionKey(sessionId)))
+      : store.take(sessionKey(sessionId))) : null
     if (identity) {
       const tokens = (identity.tokens ?? {}) as { accessToken?: string; refreshToken?: string }
       // 撤销失败不阻断本地登出；本地会话清理优先，撤销按 best-effort 幂等执行。
@@ -244,10 +304,11 @@ export function mountOidcAuth(
         if (!isOidcProtocolError(error)) throw error
       }
     }
-    res.clearCookie(cookieName, { path: '/' })
+    res.clearCookie(cookieName, { path: '/', domain: config.cookieDomain ?? undefined })
     if (config.postLogoutRedirect) res.redirect(config.postLogoutRedirect)
     else res.status(200).json({ ok: true })
   })
+  return { loadIdentity }
 }
 
 function respond(res: IAMAuthResponse, statusCode: number, detail: string): void {

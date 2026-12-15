@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "iam-authorization-client"
-version = "2.0.0"
+version = "2.1.0"
 description = "Dependency-free Python client for the IAM authorization decision API"
 requires-python = ">=3.10"
 dependencies = []
@@ -14,6 +14,11 @@ dependencies = []
 oidc = ["PyJWT[crypto]>=2.10,<3.0"]
 # FastAPI 薄适配层只在业务后端使用；适配层依赖 fastapi，其余模块不受影响。
 fastapi = ["fastapi>=0.100,<1.0"]
+sqlalchemy = ["SQLAlchemy>=2.0,<3.0"]
+cli = ["PyYAML>=6.0,<7.0"]
 
 [tool.setuptools]
-py-modules = ["iam_authorization", "iam_fastapi", "iam_fastapi_auth", "iam_oidc", "iam_deerflow", "iam_token_vault"]
+py-modules = ["iam_authorization", "iam_fastapi", "iam_fastapi_auth", "iam_oidc", "iam_deerflow", "iam_token_vault", "iam_permission_sync", "iam_platform", "iam_cli", "iam_sqlalchemy"]
+
+[project.scripts]
+iam = "iam_cli:main"

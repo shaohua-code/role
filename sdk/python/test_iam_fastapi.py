@@ -66,7 +66,7 @@ class IamFastapiAdapterTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"allowed": True})
-        self.client.require.assert_called_once_with(TOKEN, TENANT, "crm.document.read")
+        self.client.require.assert_called_once_with(TOKEN, TENANT, "crm.document.read", subject_id="user-1")
 
     def test_denied_decision_maps_to_403(self) -> None:
         # 真实 require() 在 denied 时抛 403 错误；Mock 必须模拟同一行为。

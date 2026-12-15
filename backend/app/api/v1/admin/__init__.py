@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from app.api.v1.admin.access_control import router as access_control_router
 from app.api.v1.admin.application_resources import router as application_resources_router
 from app.api.v1.admin.applications import router as applications_router
+from app.api.v1.admin.application_integration import router as application_integration_router
 from app.api.v1.admin.audit import router as audit_router
 from app.api.v1.admin.groups import router as user_groups_router
 from app.api.v1.admin.invitations import router as invitations_router
@@ -27,6 +28,7 @@ for domain_router in (
     overview_router,
     tenants_router,
     applications_router,
+    application_integration_router,
     application_resources_router,
     users_router,
     invitations_router,

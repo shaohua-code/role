@@ -26,6 +26,7 @@ class AuthorizationDecision:
     reason: str
     data_scope: dict[str, Any] | None = None
     application_id: str | None = None
+    data_scope_required: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -37,8 +38,35 @@ class PostgresScopeFilter:
 
 
 def is_management_permission(permission_code: str) -> bool:
-    """Management-plane codes (iam.*) never require a row-level data_scope."""
-    return isinstance(permission_code, str) and permission_code.startswith("iam.")
+    """Recognize management catalogs, including the legacy SDK prefix."""
+    return isinstance(permission_code, str) and permission_code.startswith(
+        ("menu.", "button.", "platform.", "rbac.", "org.", "app.", "ops.", "iam.")
+    )
+
+
+def _decode_decision(body: Any, code: str, tenant_id: str, subject_id: str | None,
+                     include_scope: bool = False) -> AuthorizationDecision:
+    if (not isinstance(body, dict) or not isinstance(body.get("allowed"), bool)
+            or not isinstance(body.get("reason"), str)):
+        raise AuthorizationServiceError(502, "IAM returned an invalid authorization decision")
+    required = body.get("data_scope_required")
+    if "data_scope_required" in body and not isinstance(required, bool):
+        raise AuthorizationServiceError(502, "IAM returned an invalid data scope requirement")
+    model_grant = code == "model.invoke" and body["reason"] == "model_distribution_grant"
+    needs_scope = required if required is not None else not (is_management_permission(code) or model_grant)
+    if body["allowed"] and body["reason"] == "data_scope_policy_missing":
+        raise AuthorizationServiceError(502, "IAM returned data_scope_policy_missing with an allow decision")
+    scope = body.get("data_scope")
+    if scope is not None:
+        if not body["allowed"]:
+            raise AuthorizationServiceError(502, "IAM returned an unexpected data scope")
+        scope = _validate_data_scope(scope, tenant_id, subject_id)
+    elif body["allowed"] and (needs_scope or (include_scope and not model_grant)):
+        raise AuthorizationServiceError(502, "IAM omitted the required data scope")
+    application_id = body.get("application_id")
+    if application_id is not None and (not isinstance(application_id, str) or not application_id.strip()):
+        raise AuthorizationServiceError(502, "IAM returned an invalid application context")
+    return AuthorizationDecision(body["allowed"], body["reason"], scope, application_id, required)
 
 
 class IamAuthorizationClient:
@@ -48,6 +76,7 @@ class IamAuthorizationClient:
         self.endpoint = api_base_url.rstrip("/") + "/api/v1/authorization/check"
         self.batch_endpoint = api_base_url.rstrip("/") + "/api/v1/authorization/check-batch"
         self.models_endpoint = api_base_url.rstrip("/") + "/api/v1/authorization/my-models"
+        self.resources_endpoint = api_base_url.rstrip("/") + "/api/v1/authorization/my-resources"
         self.application_id = application_id
         self.timeout_seconds = timeout_seconds
 
@@ -96,16 +125,16 @@ class IamAuthorizationClient:
     ) -> AuthorizationDecision:
         """Return a decision; any transport or contract error is raised, never allowed.
 
-        include_data_scope=None auto: business codes request scope; management iam.* do not.
+        include_data_scope=None relies on the server's mandatory business scope policy.
         Business allowed-without-usable-data_scope fails closed; management may omit scope.
         Explicit include_data_scope=True still requires subject_id for owner equality checks.
         """
         if not access_token:
             raise ValueError("An end-user OIDC access token is required")
-        management = is_management_permission(permission_code)
         explicit_include = include_data_scope is True
         if include_data_scope is None:
-            effective_include = not management
+            # 业务数据操作由后端强制返回范围，功能权限不额外申请行级条件。
+            effective_include = False
         else:
             effective_include = bool(include_data_scope)
         if explicit_include and (not isinstance(subject_id, str) or not subject_id.strip()):
@@ -140,22 +169,7 @@ class IamAuthorizationClient:
             raise AuthorizationServiceError(503, "IAM authorization service is unavailable") from None
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise AuthorizationServiceError(502, "IAM returned an invalid authorization response") from None
-        if not isinstance(body, dict) or not isinstance(body.get("allowed"), bool) or not isinstance(body.get("reason"), str):
-            raise AuthorizationServiceError(502, "IAM returned an invalid authorization decision")
-        if body.get("reason") == "data_scope_policy_missing" and body["allowed"]:
-            raise AuthorizationServiceError(502, "IAM returned data_scope_policy_missing with an allow decision")
-        if "data_scope" in body and body["data_scope"] is not None:
-            if not body["allowed"]:
-                raise AuthorizationServiceError(502, "IAM returned an unexpected data scope")
-            data_scope = _validate_data_scope(body["data_scope"], tenant_id, verified_subject_id)
-        elif body["allowed"] and (not management or effective_include):
-            raise AuthorizationServiceError(502, "IAM omitted the required data scope")
-        else:
-            data_scope = None
-        application_id = body.get("application_id")
-        if application_id is not None and (not isinstance(application_id, str) or not application_id.strip()):
-            raise AuthorizationServiceError(502, "IAM returned an invalid application context")
-        return AuthorizationDecision(body["allowed"], body["reason"], data_scope, application_id)
+        return _decode_decision(body, permission_code, tenant_id, verified_subject_id, explicit_include)
 
     def check_batch(
         self,
@@ -163,11 +177,12 @@ class IamAuthorizationClient:
         tenant_id: str,
         permission_codes: Sequence[str],
         resource_id: str | None = None,
+        subject_id: str | None = None,
     ) -> dict[str, AuthorizationDecision]:
         """判同一租户下的多个权限码；每个码的语义与逐个调用 check() 完全一致。
 
-        适合菜单/按钮权限快照；owner-only 数据操作仍应使用 check(include_data_scope=True)，
-        因为批量结果不携带行级数据条件。IAM 对数量（1–32）与重复码的校验失败会以
+        每项响应保留并校验数据范围。传入可信 subject_id 时额外校验 owner 身份。
+        IAM 对数量（1–32）与重复码的校验失败会以
         AuthorizationServiceError(422) 抛出，调用方必须按拒绝处理。
         """
         if not access_token:
@@ -206,12 +221,7 @@ class IamAuthorizationClient:
         decisions: dict[str, AuthorizationDecision] = {}
         for code in payload["permission_codes"]:
             item = results[code]
-            if not isinstance(item, dict) or not isinstance(item.get("allowed"), bool) or not isinstance(item.get("reason"), str):
-                raise AuthorizationServiceError(502, "IAM returned an invalid batch authorization decision")
-            application_id = item.get("application_id")
-            if application_id is not None and (not isinstance(application_id, str) or not application_id.strip()):
-                raise AuthorizationServiceError(502, "IAM returned an invalid application context")
-            decisions[code] = AuthorizationDecision(item["allowed"], item["reason"], None, application_id)
+            decisions[code] = _decode_decision(item, code, tenant_id, subject_id)
         return decisions
 
     def require(self, *args: Any, **kwargs: Any) -> AuthorizationDecision:
@@ -219,14 +229,38 @@ class IamAuthorizationClient:
         decision = self.check(*args, **kwargs)
         if not decision.allowed:
             raise AuthorizationServiceError(403, f"Permission denied: {decision.reason}")
-        permission_code = args[2] if len(args) >= 3 else kwargs.get("permission_code")
-        if (
-            isinstance(permission_code, str)
-            and not is_management_permission(permission_code)
-            and decision.data_scope is None
-        ):
-            raise AuthorizationServiceError(502, "IAM omitted the required data scope")
         return decision
+
+    def list_my_resources(self, access_token: str, client_id: str) -> list[dict[str, Any]]:
+        """Read the token-bound application resource tree, with bounded requests."""
+        if not access_token or not client_id:
+            raise ValueError("An access token and client_id are required")
+        request = Request(self.resources_endpoint + "?client_id=" + urllib.parse.quote(client_id, safe=""),
+                          headers={"Authorization": f"Bearer {access_token}"})
+        try:
+            with urlopen(request, timeout=self.timeout_seconds) as response:
+                result = json.loads(response.read())
+        except HTTPError as exc:
+            raise AuthorizationServiceError(exc.code, "IAM rejected the resource request") from None
+        except (URLError, TimeoutError, OSError):
+            raise AuthorizationServiceError(503, "IAM resource service is unavailable") from None
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise AuthorizationServiceError(502, "IAM returned invalid resources") from None
+        _validate_resources(result)
+        return result
+
+    def require_model(self, access_token: str, tenant_id: str, model_id: str) -> AuthorizationDecision:
+        return self.require(access_token, tenant_id, "model.invoke", resource_id=model_id)
+
+
+def _validate_resources(nodes: Any, depth: int = 0) -> None:
+    if not isinstance(nodes, list) or depth > 64:
+        raise AuthorizationServiceError(502, "IAM returned invalid resources")
+    for node in nodes:
+        if (not isinstance(node, dict) or not isinstance(node.get("code"), str)
+                or node.get("resource_type") not in {"menu", "button", "data_rule"}):
+            raise AuthorizationServiceError(502, "IAM returned invalid resources")
+        _validate_resources(node.get("children", []), depth + 1)
 
 
 def _validate_data_scope(value: Any, expected_tenant_id: str, expected_subject_id: str | None) -> dict[str, Any]:

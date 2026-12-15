@@ -19,14 +19,28 @@ def normalize_namespace(value: str) -> str:
 
 
 def default_namespace_from_client_id(client_id: str) -> str:
-    """从 Client ID 推导默认权限命名空间（首段字母数字，遇分隔符截断）。"""
+    """新应用使用完整客户端标识生成默认命名空间，减少项目间目录碰撞。"""
     raw = client_id.strip()
     if not raw:
         raise HTTPException(422, "无法从 Client ID 推导权限命名空间，请显式填写")
-    segment = re.split(r"[._-]", raw, maxsplit=1)[0].lower()
+    segment = re.sub(r"[._-]+", "_", raw).strip("_").lower()[:100]
+    if segment in {"platform", "rbac", "org", "app", "ops", "menu", "button", "iam", "model"}:
+        segment += "_app"
     if not segment or not NAMESPACE_PATTERN.fullmatch(segment):
         raise HTTPException(422, "无法从 Client ID 推导权限命名空间，请显式填写")
     return segment
+
+
+def validate_new_application_namespace(db, value: str) -> str:
+    """仅检查新增应用，不迁移既有应用的目录。"""
+    from app.models.application import Application
+    from sqlalchemy import select
+    normalized = normalize_namespace(value)
+    if "." in normalized or normalized in {"platform", "rbac", "org", "app", "ops", "menu", "button", "iam", "model"}:
+        raise HTTPException(422, "应用权限命名空间必须是单段标识，且不能占用保留前缀")
+    if db.scalar(select(Application.id).where(Application.permission_namespace == normalized)):
+        raise HTTPException(409, "权限命名空间已被其他应用使用，请使用独立项目标识")
+    return normalized
 
 
 def derive_catalog_namespace_value(code: str) -> str:
